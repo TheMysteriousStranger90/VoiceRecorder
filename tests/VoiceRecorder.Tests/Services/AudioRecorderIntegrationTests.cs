@@ -80,6 +80,31 @@ public sealed class AudioRecorderIntegrationTests : IDisposable
         Assert.InRange(decoded.GetLength().TotalSeconds, 0.7, 1.6);
     }
 
+    [Fact]
+    public async Task StartRecording_WithVoiceProcessing_WritesFileOnCaptureThread()
+    {
+        // Arrange
+        await ArmDefaultMicrophoneAsync(preRollMilliseconds: 0);
+        string path = Path.Combine(_root.FullName, "voice.wav");
+        var settings = new AudioSettings
+        {
+            SampleRate = 48000,
+            Channels = 1,
+            EnableNoiseReduction = true,
+            AutoGainControl = true,
+            EnableNoiseGate = true
+        };
+
+        // Act
+        await _recorder.StartRecordingAsync(path, filter: null, settings, TestContext.Current.CancellationToken);
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        await _recorder.StopRecordingAsync(TestContext.Current.CancellationToken);
+
+        // Assert
+        var duration = ReadDuration(path);
+        Assert.InRange(duration.TotalSeconds, 1.1, 2.0);
+    }
+
     private async Task ArmDefaultMicrophoneAsync(int preRollMilliseconds)
     {
         var devices = await _devices.GetAvailableDevicesWithInfoAsync(TestContext.Current.CancellationToken);

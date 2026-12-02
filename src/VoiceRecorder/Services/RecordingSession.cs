@@ -151,7 +151,7 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
         OutputFormat outputFormat,
         ILogger logger)
     {
-        IWaveSource processed = source;
+        IWaveSource processed = ApplyVoiceProcessing(source, settings, logger);
 
         if (filter != null)
         {
@@ -168,7 +168,6 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
             catch (Exception ex)
             {
                 logger.FilterApplyFailed(filter.Name, ex);
-                processed = source;
             }
         }
 
@@ -191,5 +190,43 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
 
         // Safety net when settings are missing or were written for another format.
         return AudioEncoders.PrepareForEncoder(processed, outputFormat, logger);
+    }
+
+    /// <summary>
+    /// Voice processing runs first, on the raw microphone signal: noise suppression / AGC through the
+    /// Windows Voice Capture DSP, then the noise gate. If the DSP cannot be created the recording
+    /// continues without it (logged), like a failing effect filter.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope",
+        Justification = "Each wrapper is owned by the returned source chain and disposed with the session output, like ToSampleSource/ToWaveSource.")]
+    private static IWaveSource ApplyVoiceProcessing(IWaveSource source, AudioSettings? settings, ILogger logger)
+    {
+        if (settings is null)
+        {
+            return source;
+        }
+
+        IWaveSource processed = source;
+
+        if (settings.UsesVoiceCaptureDsp)
+        {
+            try
+            {
+                processed = new VoiceCaptureDsp(source, settings.EnableNoiseReduction, settings.AutoGainControl);
+                logger.VoiceProcessingApplied(settings.EnableNoiseReduction, settings.AutoGainControl);
+            }
+            catch (Exception ex)
+            {
+                logger.VoiceProcessingUnavailable(ex);
+            }
+        }
+
+        if (settings.EnableNoiseGate)
+        {
+            processed = new NoiseGateSampleSource(processed.ToSampleSource(), settings.NoiseGateThreshold).ToWaveSource();
+            logger.NoiseGateApplied(settings.NoiseGateThreshold);
+        }
+
+        return processed;
     }
 }

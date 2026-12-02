@@ -22,10 +22,25 @@ public sealed class AudioSettings
     /// <summary>AAC bitrate in kbps: the Media Foundation AAC encoder accepts only 96, 128, 160 or 192.</summary>
     public int AacBitrate { get; set; } = AudioFormatRules.DefaultAacBitrateKbps;
 
-    // Not wired to the recorder yet; kept so existing settings.json files round-trip unchanged.
+    public const float MinNoiseGateThresholdDb = -80f;
+    public const float MaxNoiseGateThresholdDb = -10f;
+
+    /// <summary>
+    /// Noise suppression by the Windows Voice Capture DSP. Like <see cref="AutoGainControl"/>, it turns the
+    /// signal into voice quality (mono, 22.05 kHz) before the output format is applied.
+    /// </summary>
     public bool EnableNoiseReduction { get; set; }
+
+    /// <summary>Automatic gain control by the Windows Voice Capture DSP (see <see cref="EnableNoiseReduction"/>).</summary>
     public bool AutoGainControl { get; set; }
+
+    /// <summary>Silence the recording while the input stays below <see cref="NoiseGateThreshold"/>.</summary>
+    public bool EnableNoiseGate { get; set; }
+
+    /// <summary>Noise gate threshold in dBFS.</summary>
     public float NoiseGateThreshold { get; set; } = -40f;
+
+    public bool UsesVoiceCaptureDsp => EnableNoiseReduction || AutoGainControl;
 
     /// <summary>
     /// Keep the microphone open while the app runs, so recording starts instantly.
@@ -52,7 +67,8 @@ public sealed class AudioSettings
                            (Channels == 1 || Channels == 2) &&
                            AudioFormatRules.IsBitrateSupported(OutputFormat.Mp3, Mp3Bitrate) &&
                            AudioFormatRules.IsBitrateSupported(OutputFormat.Aac, AacBitrate) &&
-                           PreRollMilliseconds >= 0 && PreRollMilliseconds <= MaxPreRollMilliseconds;
+                           PreRollMilliseconds >= 0 && PreRollMilliseconds <= MaxPreRollMilliseconds &&
+                           NoiseGateThreshold >= MinNoiseGateThresholdDb && NoiseGateThreshold <= MaxNoiseGateThresholdDb;
 
         // Compressed formats are limited to what the Media Foundation encoders accept
         // (for MP3 the usable bitrate range also depends on mono/stereo).

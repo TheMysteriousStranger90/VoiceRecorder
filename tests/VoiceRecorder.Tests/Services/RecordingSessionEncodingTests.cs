@@ -52,6 +52,26 @@ public sealed class RecordingSessionEncodingTests : IDisposable
     }
 
     [Fact]
+    public void Create_WithVoiceProcessingAndGate_WritesFileInConfiguredFormat()
+    {
+        // Arrange: the DSP works at 22.05 kHz mono; the configured output format must still apply
+        var settings = CreateSettings(OutputFormat.Wav, 44100, 2, 0);
+        settings.EnableNoiseReduction = true;
+        settings.AutoGainControl = true;
+        settings.EnableNoiseGate = true;
+        string path = PathFor(OutputFormat.Wav, "voice");
+
+        // Act
+        Encode(path, settings, OutputFormat.Wav, ExtensibleCaptureFormat);
+
+        // Assert
+        using var decoded = CodecFactory.Instance.GetCodec(path);
+        Assert.Equal(44100, decoded.WaveFormat.SampleRate);
+        Assert.Equal(2, decoded.WaveFormat.Channels);
+        Assert.InRange(decoded.GetLength().TotalSeconds, 1.6, 2.3);
+    }
+
+    [Fact]
     public void Create_WithHigherMp3Bitrate_ProducesProportionallyLargerFile()
     {
         // Arrange

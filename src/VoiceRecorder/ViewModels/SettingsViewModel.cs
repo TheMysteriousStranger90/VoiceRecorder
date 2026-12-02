@@ -32,6 +32,10 @@ internal sealed class SettingsViewModel : ViewModelBase
     private string _formatHint = string.Empty;
     private bool _keepMicrophoneArmed;
     private int _preRollMilliseconds;
+    private bool _enableNoiseReduction;
+    private bool _autoGainControl;
+    private bool _enableNoiseGate;
+    private float _noiseGateThreshold = -40f;
 
     // Rebuilt for the selected output format (MP3/AAC accept fewer sample rates and only 16-bit).
     public ObservableCollection<int> AvailableSampleRates { get; } = [];
@@ -132,6 +136,50 @@ internal sealed class SettingsViewModel : ViewModelBase
         set => this.RaiseAndSetIfChanged(ref _preRollMilliseconds, value);
     }
 
+    public bool EnableNoiseReduction
+    {
+        get => _enableNoiseReduction;
+        set
+        {
+            this.RaiseAndSetIfChanged(ref _enableNoiseReduction, value);
+            this.RaisePropertyChanged(nameof(UsesVoiceQualityProcessing));
+        }
+    }
+
+    public bool AutoGainControl
+    {
+        get => _autoGainControl;
+        set
+        {
+            this.RaiseAndSetIfChanged(ref _autoGainControl, value);
+            this.RaisePropertyChanged(nameof(UsesVoiceQualityProcessing));
+        }
+    }
+
+    /// <summary>True when the Voice Capture DSP is on, which limits the recording to voice quality.</summary>
+    public bool UsesVoiceQualityProcessing => EnableNoiseReduction || AutoGainControl;
+
+    public bool EnableNoiseGate
+    {
+        get => _enableNoiseGate;
+        set => this.RaiseAndSetIfChanged(ref _enableNoiseGate, value);
+    }
+
+    /// <summary>Noise gate threshold in dBFS.</summary>
+    public float NoiseGateThreshold
+    {
+        get => _noiseGateThreshold;
+        set
+        {
+            this.RaiseAndSetIfChanged(ref _noiseGateThreshold,
+                Math.Clamp(value, AudioSettings.MinNoiseGateThresholdDb, AudioSettings.MaxNoiseGateThresholdDb));
+            this.RaisePropertyChanged(nameof(NoiseGateThresholdText));
+        }
+    }
+
+    public string NoiseGateThresholdText =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{NoiseGateThreshold:0} dBFS");
+
     public ICommand SaveSettingsCommand { get; }
     public ICommand ResetSettingsCommand { get; }
     public ICommand OpenLogsFolderCommand { get; }
@@ -178,6 +226,10 @@ internal sealed class SettingsViewModel : ViewModelBase
         IsLightTheme = settings.Theme == ThemeVariant.Second;
         KeepMicrophoneArmed = settings.KeepMicrophoneArmed;
         PreRollMilliseconds = settings.PreRollMilliseconds;
+        EnableNoiseReduction = settings.EnableNoiseReduction;
+        AutoGainControl = settings.AutoGainControl;
+        EnableNoiseGate = settings.EnableNoiseGate;
+        NoiseGateThreshold = settings.NoiseGateThreshold;
 
         // A format whose encoder is missing on this machine (e.g. settings copied from another PC) falls back to WAV.
         var format = AvailableOutputFormats.Contains(settings.OutputFormat) ? settings.OutputFormat : OutputFormat.Wav;
@@ -252,7 +304,7 @@ internal sealed class SettingsViewModel : ViewModelBase
 
     private void SaveSettings()
     {
-        // Start from the stored settings so fields without UI (noise reduction, ...) are preserved.
+        // Start from the stored settings so values without UI are preserved.
         var settings = _settingsService.LoadSettings();
         settings.SampleRate = SampleRate;
         settings.BitsPerSample = BitsPerSample;
@@ -263,6 +315,10 @@ internal sealed class SettingsViewModel : ViewModelBase
         settings.AacBitrate = _aacBitrate;
         settings.KeepMicrophoneArmed = KeepMicrophoneArmed;
         settings.PreRollMilliseconds = PreRollMilliseconds;
+        settings.EnableNoiseReduction = EnableNoiseReduction;
+        settings.AutoGainControl = AutoGainControl;
+        settings.EnableNoiseGate = EnableNoiseGate;
+        settings.NoiseGateThreshold = NoiseGateThreshold;
 
         if (!settings.IsValid())
         {

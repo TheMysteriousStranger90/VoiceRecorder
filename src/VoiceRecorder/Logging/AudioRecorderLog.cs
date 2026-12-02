@@ -96,6 +96,17 @@ internal static partial class AudioRecorderLog
     [LoggerMessage(EventId = 3028, Level = LogLevel.Error, Message = "Failed to start recording")]
     public static partial void StartFailed(this ILogger logger, Exception exception);
 
+    [LoggerMessage(EventId = 3030, Level = LogLevel.Information,
+        Message = "Voice processing applied: noise suppression {NoiseSuppression}, AGC {AutomaticGainControl} (22.05 kHz mono)")]
+    public static partial void VoiceProcessingApplied(this ILogger logger, bool noiseSuppression, bool automaticGainControl);
+
+    [LoggerMessage(EventId = 3031, Level = LogLevel.Warning,
+        Message = "Voice Capture DSP unavailable, recording continues without noise suppression / AGC")]
+    public static partial void VoiceProcessingUnavailable(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 3032, Level = LogLevel.Information, Message = "Noise gate applied at {ThresholdDb} dBFS")]
+    public static partial void NoiseGateApplied(this ILogger logger, float thresholdDb);
+
     [LoggerMessage(EventId = 3029, Level = LogLevel.Error, Message = "Failed to re-arm after the capture device stopped")]
     public static partial void DisarmAfterFailureFailed(this ILogger logger, Exception exception);
 }

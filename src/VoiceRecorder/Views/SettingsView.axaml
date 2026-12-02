@@ -100,6 +100,59 @@
                 </StackPanel>
             </Border>
 
+            <!-- Voice Processing -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Voice processing"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding EnableNoiseReduction}"
+                                      ToolTip.Tip="Removes steady background noise (fans, hum, hiss) with the Windows Voice Capture DSP." />
+                        <TextBlock Text="Noise suppression" VerticalAlignment="Center" Foreground="LightGray" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding AutoGainControl}"
+                                      ToolTip.Tip="Keeps the voice at an even loudness with the Windows Voice Capture DSP." />
+                        <TextBlock Text="Automatic gain control" VerticalAlignment="Center" Foreground="LightGray" />
+                    </StackPanel>
+
+                    <TextBlock IsVisible="{Binding UsesVoiceQualityProcessing}"
+                               Text="Noise suppression and AGC process the voice in voice quality (mono, up to 22 kHz) before the output format is applied. Ideal for speech and Bluetooth headsets (which capture at 8–16 kHz anyway); turn them off for music."
+                               Foreground="#F2C23C"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding EnableNoiseGate}"
+                                      ToolTip.Tip="Silences the recording while the input stays below the threshold (pauses between phrases)." />
+                        <TextBlock Text="Noise gate" VerticalAlignment="Center" Foreground="LightGray" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,Auto" IsEnabled="{Binding EnableNoiseGate}">
+                        <Slider Grid.Column="0"
+                                Minimum="-80"
+                                Maximum="-10"
+                                Value="{Binding NoiseGateThreshold}"
+                                TickFrequency="5"
+                                IsSnapToTickEnabled="True"
+                                ToolTip.Tip="Gate threshold. Watch the level meter on the recording page: set it just above the background noise." />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding NoiseGateThresholdText}"
+                                   MinWidth="80"
+                                   Margin="10,0,0,0"
+                                   TextAlignment="Right"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
             <!-- Recording Settings -->
             <Border Background="#303040"
                     CornerRadius="8"
