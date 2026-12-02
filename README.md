@@ -83,7 +83,7 @@ Choose from over 20 professional-grade audio filters and effects:
 
 ## System Requirements
 * **Operating System:** Windows 11 (x64)
-* **Runtime:** .NET 9.0
+* **Runtime:** none required — the app ships as a self-contained .NET 10 build
 * **Memory:** 2GB RAM minimum
 * **Storage:** 100MB available space
 * **Audio:** Compatible audio input device (microphone)

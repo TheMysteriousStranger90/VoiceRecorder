@@ -3,17 +3,11 @@
     Description: This is AzioVoice Recorder - A voice recording application.
 -->
 <Project Sdk="Microsoft.NET.Sdk">
+    <!-- Shared language/analysis settings live in ../../Directory.Build.props -->
     <PropertyGroup>
         <OutputType>WinExe</OutputType>
-        <TargetFramework>net9.0</TargetFramework>
-        <Nullable>enable</Nullable>
+        <!-- Required by the [LibraryImport] source generator (WindowsInstanceService) -->
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-        <ImplicitUsings>enable</ImplicitUsings>
-        <AnalysisLevel>latest</AnalysisLevel>
-        <AnalysisMode>All</AnalysisMode>
-        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-        <CodeAnalysisTreatWarningsAsErrors>true</CodeAnalysisTreatWarningsAsErrors>
-        <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
 
         <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
         <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -57,24 +51,17 @@
         <PublishReadyToRunShowWarnings>true</PublishReadyToRunShowWarnings>
         <PublishReadyToRunComposite>true</PublishReadyToRunComposite>
 
-        <!-- Performance Optimizations -->
+        <!-- Runtime: workstation concurrent GC (Server GC is meant for server workloads) -->
         <TieredCompilation>true</TieredCompilation>
         <TieredCompilationQuickJit>true</TieredCompilationQuickJit>
-        <ServerGarbageCollection>true</ServerGarbageCollection>
+        <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
 
         <!-- Debug Settings -->
         <DebugType>embedded</DebugType>
         <DebugSymbols>true</DebugSymbols>
 
-        <!-- Package Management -->
-        <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-
-        <!-- Warning Configuration -->
-        <WarningsNotAsErrors>CA1031;CA1812;CA2007</WarningsNotAsErrors>
-
-        <!-- Language Features -->
-        <LangVersion>latest</LangVersion>
-        <Features>strict</Features>
+        <!-- CSCore only ships .NET Framework assets -->
+        <NoWarn>$(NoWarn);NU1701</NoWarn>
     </PropertyGroup>
 
     <!-- Release Configuration -->
@@ -100,10 +87,11 @@
         <PackageReference Condition="'$(Configuration)' == 'Debug'" Include="Avalonia.Diagnostics"/>
         <PackageReference Include="Avalonia.ReactiveUI"/>
         <PackageReference Include="CSCore"/>
-        <PackageReference Include="CSCore.Ffmpeg"/>
-        <PackageReference Include="LiveChartsCore.SkiaSharpView.Avalonia"/>
         <PackageReference Include="Microsoft.Extensions.DependencyInjection"/>
-        <PackageReference Include="Microsoft.Extensions.Hosting"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="VoiceRecorder.Tests"/>
     </ItemGroup>
 
     <ItemGroup>
@@ -112,10 +100,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <None Include="..\README.md" Pack="true" PackagePath="\"/>
+        <None Include="..\..\README.md" Pack="true" PackagePath="\"/>
     </ItemGroup>
-
-    <PropertyGroup>
-        <NoWarn>$(NoWarn);NU1701</NoWarn>
-    </PropertyGroup>
 </Project>
