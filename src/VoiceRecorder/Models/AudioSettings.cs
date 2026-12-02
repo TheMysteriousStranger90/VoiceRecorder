@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using VoiceRecorder.Models.Enums;
+using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.Models;
 
@@ -14,7 +15,12 @@ public sealed class AudioSettings
     public int Channels { get; set; } = 2;
     public ThemeVariant Theme { get; set; } = ThemeVariant.Main;
     public OutputFormat OutputFormat { get; set; } = OutputFormat.Wav;
-    public int Mp3Bitrate { get; set; } = 192;
+
+    /// <summary>MP3 bitrate in kbps (see <see cref="AudioFormatRules.BitratesKbps"/>).</summary>
+    public int Mp3Bitrate { get; set; } = AudioFormatRules.DefaultMp3BitrateKbps;
+
+    /// <summary>AAC bitrate in kbps: the Media Foundation AAC encoder accepts only 96, 128, 160 or 192.</summary>
+    public int AacBitrate { get; set; } = AudioFormatRules.DefaultAacBitrateKbps;
 
     // Not wired to the recorder yet; kept so existing settings.json files round-trip unchanged.
     public bool EnableNoiseReduction { get; set; }
@@ -31,12 +37,28 @@ public sealed class AudioSettings
     /// <summary>Audio captured before "Start" that is prepended to the recording (armed mode only).</summary>
     public int PreRollMilliseconds { get; set; } = 1000;
 
+    /// <summary>Bitrate (kbps) for the selected compressed format, or 0 for WAV.</summary>
+    public int BitrateKbpsForOutput => OutputFormat switch
+    {
+        OutputFormat.Mp3 => Mp3Bitrate,
+        OutputFormat.Aac => AacBitrate,
+        _ => 0
+    };
+
     public bool IsValid()
     {
-        return SampleRate >= 1000 && SampleRate <= 200000 &&
-               (BitsPerSample == 8 || BitsPerSample == 16 || BitsPerSample == 24 || BitsPerSample == 32) &&
-               (Channels == 1 || Channels == 2) &&
-               Mp3Bitrate >= 64 && Mp3Bitrate <= 320 &&
-               PreRollMilliseconds >= 0 && PreRollMilliseconds <= MaxPreRollMilliseconds;
+        bool basicRanges = SampleRate >= 1000 && SampleRate <= 200000 &&
+                           (BitsPerSample == 8 || BitsPerSample == 16 || BitsPerSample == 24 || BitsPerSample == 32) &&
+                           (Channels == 1 || Channels == 2) &&
+                           AudioFormatRules.IsBitrateSupported(OutputFormat.Mp3, Mp3Bitrate) &&
+                           AudioFormatRules.IsBitrateSupported(OutputFormat.Aac, AacBitrate) &&
+                           PreRollMilliseconds >= 0 && PreRollMilliseconds <= MaxPreRollMilliseconds;
+
+        // Compressed formats are limited to what the Media Foundation encoders accept
+        // (for MP3 the usable bitrate range also depends on mono/stereo).
+        return basicRanges &&
+               (!AudioFormatRules.IsCompressed(OutputFormat) ||
+                (AudioFormatRules.IsSupported(OutputFormat, SampleRate, BitsPerSample, Channels) &&
+                 AudioFormatRules.IsBitrateSupported(OutputFormat, BitrateKbpsForOutput, Channels)));
     }
 }

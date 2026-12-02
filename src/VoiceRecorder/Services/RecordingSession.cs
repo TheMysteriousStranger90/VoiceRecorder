@@ -1,6 +1,4 @@
 ﻿using CSCore;
-using CSCore.Codecs.WAV;
-using CSCore.MediaFoundation;
 using CSCore.Streams;
 using Microsoft.Extensions.Logging;
 using VoiceRecorder.Exceptions;
@@ -9,6 +7,7 @@ using VoiceRecorder.Interfaces;
 using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
+using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.Services;
 
@@ -19,8 +18,6 @@ namespace VoiceRecorder.Services;
 /// <remarks>Called only from the capture thread (or under the recorder's capture lock).</remarks>
 internal sealed class RecordingSession : IAudioSink, IDisposable
 {
-    private const int CompressedBitrate = 192_000;
-
     private readonly WriteableBufferingSource _input;
     private readonly IWaveSource _output;
     private readonly IWriteable _writer;
@@ -75,7 +72,8 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
         try
         {
             output = BuildProcessingChain(input, filter, settings, outputFormat, logger);
-            var writer = CreateWriter(outputFilePath, output.WaveFormat, outputFormat, logger);
+            var writer = AudioEncoders.CreateWriter(
+                outputFilePath, output.WaveFormat, outputFormat, BitrateFor(outputFormat, settings), logger);
             return new RecordingSession(input, output, writer, logger);
         }
         catch
@@ -85,6 +83,13 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
             throw;
         }
     }
+
+    private static int BitrateFor(OutputFormat format, AudioSettings? settings) => format switch
+    {
+        OutputFormat.Mp3 => settings?.Mp3Bitrate ?? AudioFormatRules.DefaultMp3BitrateKbps,
+        OutputFormat.Aac => settings?.AacBitrate ?? AudioFormatRules.DefaultAacBitrateKbps,
+        _ => 0
+    };
 
     public void Write(ReadOnlySpan<byte> data)
     {
@@ -184,137 +189,7 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
             }
         }
 
-        if (outputFormat is OutputFormat.Mp3 or OutputFormat.Aac)
-        {
-            processed = PrepareSourceForCompressedEncoder(processed, outputFormat, logger);
-        }
-
-        return processed;
-    }
-
-    private static IWriteable CreateWriter(string filePath, WaveFormat format, OutputFormat outputFormat, ILogger logger)
-    {
-        try
-        {
-            return outputFormat switch
-            {
-                OutputFormat.Mp3 or OutputFormat.Aac => CreateCompressedEncoder(filePath, format, outputFormat, logger),
-                _ => new WaveWriter(filePath, format)
-            };
-        }
-        catch (Exception ex) when (ex is not NotSupportedException)
-        {
-            throw new AudioRecorderException("Failed to create the output file.", ex);
-        }
-    }
-
-    private static MediaFoundationEncoder CreateCompressedEncoder(
-        string filePath, WaveFormat format, OutputFormat outputFormat, ILogger logger)
-    {
-        var (audioSubType, encoderName) = outputFormat == OutputFormat.Mp3
-            ? (AudioSubTypes.MpegLayer3, "MP3")
-            : (AudioSubTypes.MPEG_ADTS_AAC, "AAC");
-
-        try
-        {
-            var supportedFormats = MediaFoundationEncoder.GetEncoderMediaTypes(audioSubType);
-
-            if (supportedFormats.Length == 0)
-            {
-                throw new NotSupportedException(
-                    $"{encoderName} encoding is not supported on this system. " +
-                    "Please install Windows Media Feature Pack or use WAV format.");
-            }
-
-            if (!supportedFormats.Any(f => f.SampleRate == format.SampleRate && f.Channels == format.Channels))
-            {
-                var supportedList = string.Join(", ",
-                    supportedFormats.Select(f => $"{f.SampleRate}Hz/{f.Channels}ch").Distinct());
-
-                throw new NotSupportedException(
-                    $"{encoderName} encoder does not support {format.SampleRate}Hz with {format.Channels} channels. " +
-                    $"Supported combinations: {supportedList}.");
-            }
-
-            var encoder = outputFormat == OutputFormat.Mp3
-                ? MediaFoundationEncoder.CreateMP3Encoder(format, filePath, CompressedBitrate)
-                : MediaFoundationEncoder.CreateAACEncoder(format, filePath, CompressedBitrate);
-
-            logger.EncoderCreated(encoderName, format.SampleRate, format.Channels, format.BitsPerSample);
-            return encoder;
-        }
-        catch (NotSupportedException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.EncoderCreationFailed(encoderName, ex);
-            throw new NotSupportedException(
-                $"Failed to create {encoderName} encoder. Your system may not support {encoderName} encoding. " +
-                "Please use WAV format instead.", ex);
-        }
-    }
-
-    private static IWaveSource PrepareSourceForCompressedEncoder(IWaveSource source, OutputFormat outputFormat, ILogger logger)
-    {
-        var audioSubType = outputFormat == OutputFormat.Mp3 ? AudioSubTypes.MpegLayer3 : AudioSubTypes.MPEG_ADTS_AAC;
-        var encoderName = outputFormat.ToString();
-
-        try
-        {
-            var supportedFormats = MediaFoundationEncoder.GetEncoderMediaTypes(audioSubType);
-
-            if (supportedFormats.Length == 0)
-            {
-                throw new NotSupportedException($"{encoderName} encoding is not supported on this system.");
-            }
-
-            var currentFormat = source.WaveFormat;
-            logger.EncoderSourceFormat(encoderName, currentFormat.SampleRate, currentFormat.Channels, currentFormat.BitsPerSample);
-
-            bool isFormatSupported = supportedFormats.Any(f =>
-                f.SampleRate == currentFormat.SampleRate && f.Channels == currentFormat.Channels);
-
-            if (isFormatSupported && currentFormat.BitsPerSample == 16)
-            {
-                return source;
-            }
-
-            var targetFormat = supportedFormats
-                .Where(f => f.Channels == currentFormat.Channels)
-                .OrderBy(f => Math.Abs(f.SampleRate - currentFormat.SampleRate))
-                .FirstOrDefault();
-
-            if (targetFormat == null)
-            {
-                targetFormat = supportedFormats
-                    .OrderBy(f => Math.Abs(f.SampleRate - currentFormat.SampleRate))
-                    .First();
-
-                logger.EncoderConversion("channels", currentFormat.Channels, targetFormat.Channels);
-                source = targetFormat.Channels == 1 ? source.ToMono() : source.ToStereo();
-            }
-
-            if (currentFormat.SampleRate != targetFormat.SampleRate)
-            {
-                logger.EncoderConversion("sample rate", currentFormat.SampleRate, targetFormat.SampleRate);
-                source = source.ChangeSampleRate(targetFormat.SampleRate);
-            }
-
-            if (currentFormat.BitsPerSample != 16)
-            {
-                logger.EncoderConversion("bit depth", currentFormat.BitsPerSample, 16);
-                source = source.ToSampleSource().ToWaveSource(16);
-            }
-
-            return source;
-        }
-        catch (Exception ex)
-        {
-            logger.EncoderSourcePreparationFailed(encoderName, ex);
-            throw new AudioRecorderException(
-                $"Failed to prepare audio format for {outputFormat} encoding. Your system may not support this format.", ex);
-        }
+        // Safety net when settings are missing or were written for another format.
+        return AudioEncoders.PrepareForEncoder(processed, outputFormat, logger);
     }
 }

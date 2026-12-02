@@ -1,6 +1,9 @@
-﻿using CSCore.Codecs.WAV;
+﻿using CSCore;
+using CSCore.Codecs;
+using CSCore.Codecs.WAV;
 using Microsoft.Extensions.Logging.Abstractions;
 using VoiceRecorder.Models;
+using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Services;
 
 namespace VoiceRecorder.Tests.Services;
@@ -53,6 +56,28 @@ public sealed class AudioRecorderIntegrationTests : IDisposable
         // Assert: ~1 s of audio, not ~2.5 s
         var duration = ReadDuration(path);
         Assert.InRange(duration.TotalSeconds, 0.7, 1.6);
+    }
+
+    [Theory]
+    [InlineData(OutputFormat.Mp3, ".mp3", 44100)]
+    [InlineData(OutputFormat.Aac, ".m4a", 48000)]
+    public async Task StartRecording_WithCompressedFormat_WritesPlayableFile(OutputFormat format, string extension, int sampleRate)
+    {
+        // Arrange
+        Assert.SkipUnless(AudioEncoders.IsEncoderAvailable(format), $"No {format} encoder on this machine.");
+        await ArmDefaultMicrophoneAsync(preRollMilliseconds: 0);
+        string path = Path.Combine(_root.FullName, "compressed" + extension);
+        var settings = new AudioSettings { OutputFormat = format, SampleRate = sampleRate, Channels = 2, BitsPerSample = 16 };
+
+        // Act
+        await _recorder.StartRecordingAsync(path, filter: null, settings, TestContext.Current.CancellationToken);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        await _recorder.StopRecordingAsync(TestContext.Current.CancellationToken);
+
+        // Assert
+        using var decoded = CodecFactory.Instance.GetCodec(path);
+        Assert.Equal(sampleRate, decoded.WaveFormat.SampleRate);
+        Assert.InRange(decoded.GetLength().TotalSeconds, 0.7, 1.6);
     }
 
     private async Task ArmDefaultMicrophoneAsync(int preRollMilliseconds)

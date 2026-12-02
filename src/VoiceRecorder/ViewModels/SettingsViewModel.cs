@@ -1,4 +1,5 @@
 ﻿using System.Collections.ObjectModel;
+using System.Reactive.Linq;
 using System.Windows.Input;
 using Microsoft.Extensions.Logging;
 using ReactiveUI;
@@ -7,6 +8,7 @@ using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
+using VoiceRecorder.Services;
 using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.ViewModels;
@@ -24,17 +26,23 @@ internal sealed class SettingsViewModel : ViewModelBase
     private bool _isLightTheme;
     private string _statusMessage = string.Empty;
     private OutputFormat _outputFormat;
-    private int _mp3Bitrate;
+    private int _mp3Bitrate = AudioFormatRules.DefaultMp3BitrateKbps;
+    private int _aacBitrate = AudioFormatRules.DefaultAacBitrateKbps;
+    private bool _isCompressedFormat;
+    private string _formatHint = string.Empty;
     private bool _keepMicrophoneArmed;
     private int _preRollMilliseconds;
 
-    public ObservableCollection<int> AvailableSampleRates { get; } = [8000, 11025, 16000, 22050, 44100, 48000, 96000, 192000];
-    public ObservableCollection<int> AvailableBitsPerSample { get; } = [8, 16, 24, 32];
-    public ObservableCollection<int> AvailableChannels { get; } = [1, 2];
+    // Rebuilt for the selected output format (MP3/AAC accept fewer sample rates and only 16-bit).
+    public ObservableCollection<int> AvailableSampleRates { get; } = [];
+    public ObservableCollection<int> AvailableBitsPerSample { get; } = [];
+    public ObservableCollection<int> AvailableChannels { get; } = [];
+    public ObservableCollection<int> AvailableBitrates { get; } = [];
 
-    // MP3/AAC stay hidden until the encoder path (and the bitrate setting) is wired end to end.
-    public ObservableCollection<OutputFormat> AvailableOutputFormats { get; } = [OutputFormat.Wav];
-    public ObservableCollection<int> AvailableMp3Bitrates { get; } = [64, 96, 128, 160, 192, 224, 256, 320];
+    /// <summary>WAV plus the compressed formats whose Media Foundation encoder exists on this machine.</summary>
+    public ObservableCollection<OutputFormat> AvailableOutputFormats { get; } =
+        [.. new[] { OutputFormat.Wav, OutputFormat.Mp3, OutputFormat.Aac }.Where(AudioEncoders.IsEncoderAvailable)];
+
     public ObservableCollection<int> AvailablePreRollMilliseconds { get; } = [0, 250, 500, 1000, 2000, AudioSettings.MaxPreRollMilliseconds];
 
     public int SampleRate
@@ -73,10 +81,42 @@ internal sealed class SettingsViewModel : ViewModelBase
         set => this.RaiseAndSetIfChanged(ref _outputFormat, value);
     }
 
-    public int Mp3Bitrate
+    /// <summary>Bitrate (kbps) of the selected compressed format; MP3 and AAC keep their own values.</summary>
+    public int Bitrate
     {
-        get => _mp3Bitrate;
-        set => this.RaiseAndSetIfChanged(ref _mp3Bitrate, value);
+        get => OutputFormat == OutputFormat.Aac ? _aacBitrate : _mp3Bitrate;
+        set
+        {
+            // The combo box pushes 0 while its item list is being rebuilt; ignore values the format rejects.
+            if (!AudioFormatRules.IsBitrateSupported(OutputFormat, value, Channels))
+            {
+                return;
+            }
+
+            if (OutputFormat == OutputFormat.Aac)
+            {
+                _aacBitrate = value;
+            }
+            else
+            {
+                _mp3Bitrate = value;
+            }
+
+            this.RaisePropertyChanged();
+        }
+    }
+
+    public bool IsCompressedFormat
+    {
+        get => _isCompressedFormat;
+        private set => this.RaiseAndSetIfChanged(ref _isCompressedFormat, value);
+    }
+
+    /// <summary>What the selected format accepts (shown under the format selector).</summary>
+    public string FormatHint
+    {
+        get => _formatHint;
+        private set => this.RaiseAndSetIfChanged(ref _formatHint, value);
     }
 
     /// <summary>Keep the microphone open between recordings (instant start, no lost first seconds on Bluetooth).</summary>
@@ -113,6 +153,14 @@ internal sealed class SettingsViewModel : ViewModelBase
         ResetSettingsCommand = ReactiveCommand.Create(ResetSettings);
         OpenLogsFolderCommand = ReactiveCommand.CreateFromTask(OpenLogsFolderAsync);
 
+        this.WhenAnyValue(x => x.OutputFormat)
+            .Subscribe(ApplyFormatRules);
+
+        // MP3 offers a different bitrate range for mono and stereo.
+        this.WhenAnyValue(x => x.Channels)
+            .Where(channels => channels > 0)
+            .Subscribe(_ => ApplyBitrateRules());
+
         Apply(_settingsService.LoadSettings());
 
         // The theme service is the single source of truth for the theme in effect.
@@ -122,14 +170,84 @@ internal sealed class SettingsViewModel : ViewModelBase
 
     private void Apply(AudioSettings settings)
     {
+        _mp3Bitrate = settings.Mp3Bitrate;
+        _aacBitrate = settings.AacBitrate;
         SampleRate = settings.SampleRate;
         BitsPerSample = settings.BitsPerSample;
         Channels = settings.Channels;
         IsLightTheme = settings.Theme == ThemeVariant.Second;
-        OutputFormat = settings.OutputFormat;
-        Mp3Bitrate = settings.Mp3Bitrate;
         KeepMicrophoneArmed = settings.KeepMicrophoneArmed;
         PreRollMilliseconds = settings.PreRollMilliseconds;
+
+        // A format whose encoder is missing on this machine (e.g. settings copied from another PC) falls back to WAV.
+        var format = AvailableOutputFormats.Contains(settings.OutputFormat) ? settings.OutputFormat : OutputFormat.Wav;
+        if (format == OutputFormat)
+        {
+            ApplyFormatRules(format);
+        }
+        else
+        {
+            OutputFormat = format;
+        }
+    }
+
+    /// <summary>
+    /// Restricts the sample-rate / bit-depth / channel / bitrate choices to what <paramref name="format"/>
+    /// accepts and moves the current values to the nearest allowed ones.
+    /// </summary>
+    private void ApplyFormatRules(OutputFormat format)
+    {
+        // Compute the coerced values first: rebuilding the lists makes the combo boxes push 0 back.
+        int sampleRate = AudioFormatRules.Nearest(AudioFormatRules.SampleRates(format), SampleRate);
+        int bits = AudioFormatRules.Nearest(AudioFormatRules.BitsPerSample(format), BitsPerSample);
+        int channels = AudioFormatRules.Nearest(AudioFormatRules.Channels(format), Channels);
+
+        Replace(AvailableSampleRates, AudioFormatRules.SampleRates(format));
+        Replace(AvailableBitsPerSample, AudioFormatRules.BitsPerSample(format));
+        Replace(AvailableChannels, AudioFormatRules.Channels(format));
+
+        SampleRate = sampleRate;
+        BitsPerSample = bits;
+        Channels = channels;
+
+        ApplyBitrateRules();
+        IsCompressedFormat = AudioFormatRules.IsCompressed(format);
+        FormatHint = format switch
+        {
+            OutputFormat.Mp3 => "MP3: 16-bit, 32 / 44.1 / 48 kHz; 48–128 kbps mono, 96–320 kbps stereo (Windows Media Foundation encoder).",
+            OutputFormat.Aac => "AAC (.m4a): 16-bit, 44.1 / 48 kHz, 96 / 128 / 160 / 192 kbps only (Windows Media Foundation encoder).",
+            _ => "WAV: uncompressed, any sample rate and bit depth."
+        };
+    }
+
+    /// <summary>Bitrate choices for the current format and channel count; the current value moves to the nearest one.</summary>
+    private void ApplyBitrateRules()
+    {
+        var bitrates = AudioFormatRules.BitratesKbps(OutputFormat, Channels);
+        int current = OutputFormat == OutputFormat.Aac ? _aacBitrate : _mp3Bitrate;
+
+        Replace(AvailableBitrates, bitrates);
+
+        if (bitrates.Count > 0)
+        {
+            Bitrate = AudioFormatRules.Nearest(bitrates, current);
+        }
+
+        this.RaisePropertyChanged(nameof(Bitrate));
+    }
+
+    private static void Replace(ObservableCollection<int> target, IReadOnlyList<int> values)
+    {
+        if (target.SequenceEqual(values))
+        {
+            return;
+        }
+
+        target.Clear();
+        foreach (int value in values)
+        {
+            target.Add(value);
+        }
     }
 
     private void SaveSettings()
@@ -141,7 +259,8 @@ internal sealed class SettingsViewModel : ViewModelBase
         settings.Channels = Channels;
         settings.Theme = IsLightTheme ? ThemeVariant.Second : ThemeVariant.Main;
         settings.OutputFormat = OutputFormat;
-        settings.Mp3Bitrate = Mp3Bitrate;
+        settings.Mp3Bitrate = _mp3Bitrate;
+        settings.AacBitrate = _aacBitrate;
         settings.KeepMicrophoneArmed = KeepMicrophoneArmed;
         settings.PreRollMilliseconds = PreRollMilliseconds;
 

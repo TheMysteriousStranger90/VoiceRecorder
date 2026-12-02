@@ -1,4 +1,5 @@
 ﻿using VoiceRecorder.Models;
+using VoiceRecorder.Models.Enums;
 
 namespace VoiceRecorder.Tests.Models;
 
@@ -62,6 +63,68 @@ public sealed class AudioSettingsTests
     {
         // Arrange
         var settings = new AudioSettings { Channels = channels };
+
+        // Act
+        var isValid = settings.IsValid();
+
+        // Assert
+        Assert.Equal(expected, isValid);
+    }
+
+    [Theory]
+    [InlineData(OutputFormat.Aac, 44100, 16, true)]
+    [InlineData(OutputFormat.Aac, 22050, 16, false)]
+    [InlineData(OutputFormat.Aac, 48000, 24, false)]
+    [InlineData(OutputFormat.Mp3, 32000, 16, true)]
+    [InlineData(OutputFormat.Mp3, 16000, 16, false)]
+    [InlineData(OutputFormat.Wav, 16000, 24, true)]
+    public void IsValid_ForCompressedFormat_EnforcesEncoderLimits(OutputFormat format, int sampleRate, int bits, bool expected)
+    {
+        // Arrange
+        var settings = new AudioSettings { OutputFormat = format, SampleRate = sampleRate, BitsPerSample = bits };
+
+        // Act
+        var isValid = settings.IsValid();
+
+        // Assert
+        Assert.Equal(expected, isValid);
+    }
+
+    [Fact]
+    public void IsValid_ForMonoMp3AboveMonoRange_ReturnsFalse()
+    {
+        // Arrange: the Windows MP3 encoder caps mono at 128 kbps
+        var settings = new AudioSettings { OutputFormat = OutputFormat.Mp3, Channels = 1, Mp3Bitrate = 192 };
+
+        // Act
+        var isValid = settings.IsValid();
+
+        // Assert
+        Assert.False(isValid);
+    }
+
+    [Fact]
+    public void IsValid_ForMonoWavWithStereoOnlyMp3Bitrate_ReturnsTrue()
+    {
+        // Arrange: the stored MP3 bitrate must not invalidate settings that do not record MP3
+        var settings = new AudioSettings { OutputFormat = OutputFormat.Wav, Channels = 1, Mp3Bitrate = 320 };
+
+        // Act
+        var isValid = settings.IsValid();
+
+        // Assert
+        Assert.True(isValid);
+    }
+
+    [Theory]
+    [InlineData(96, true)]
+    [InlineData(192, true)]
+    [InlineData(100, false)]
+    [InlineData(256, false)]
+    public void IsValid_ForAacBitrate_AcceptsOnlyDocumentedValues(int bitrate, bool expected)
+    {
+        // Arrange
+        var settings = new AudioSettings { AacBitrate = bitrate };
 
         // Act
         var isValid = settings.IsValid();

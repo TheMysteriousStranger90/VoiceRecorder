@@ -37,9 +37,9 @@ internal static partial class AudioRecorderLog
     public static partial void RecordingWriteFailed(this ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 3011, Level = LogLevel.Information,
-        Message = "{Encoder} encoder created: {SampleRate} Hz, {Channels} ch, {BitsPerSample} bit")]
+        Message = "{Encoder} encoder created: {SampleRate} Hz, {Channels} ch, {BitsPerSample} bit, {BitrateKbps} kbps")]
     public static partial void EncoderCreated(
-        this ILogger logger, string encoder, int sampleRate, int channels, int bitsPerSample);
+        this ILogger logger, string encoder, int sampleRate, int channels, int bitsPerSample, int bitrateKbps);
 
     [LoggerMessage(EventId = 3012, Level = LogLevel.Error, Message = "Failed to create the {Encoder} encoder")]
     public static partial void EncoderCreationFailed(this ILogger logger, string encoder, Exception exception);
@@ -61,14 +61,14 @@ internal static partial class AudioRecorderLog
     [LoggerMessage(EventId = 3017, Level = LogLevel.Debug,
         Message = "Preparing source for {Encoder}: {SampleRate} Hz, {Channels} ch, {BitsPerSample} bit")]
     public static partial void EncoderSourceFormat(
-        this ILogger logger, string encoder, int sampleRate, int channels, int bitsPerSample);
+        this ILogger logger, OutputFormat encoder, int sampleRate, int channels, int bitsPerSample);
 
     [LoggerMessage(EventId = 3018, Level = LogLevel.Debug,
         Message = "Converting {Property} for the encoder: {From} -> {To}")]
     public static partial void EncoderConversion(this ILogger logger, string property, int from, int to);
 
     [LoggerMessage(EventId = 3019, Level = LogLevel.Error, Message = "Failed to prepare the source for {Encoder}")]
-    public static partial void EncoderSourcePreparationFailed(this ILogger logger, string encoder, Exception exception);
+    public static partial void EncoderSourcePreparationFailed(this ILogger logger, OutputFormat encoder, Exception exception);
 
     [LoggerMessage(EventId = 3020, Level = LogLevel.Error, Message = "Failed to process captured audio")]
     public static partial void CaptureDataProcessingFailed(this ILogger logger, Exception exception);

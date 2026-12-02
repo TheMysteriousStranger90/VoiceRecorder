@@ -37,18 +37,22 @@
                         <ComboBox ItemsSource="{Binding AvailableOutputFormats}"
                                   SelectedItem="{Binding OutputFormat}"
                                   HorizontalAlignment="Stretch"
-                                  ToolTip.Tip="Output file format (WAV, MP3, AAC)" />
+                                  ToolTip.Tip="Output file format. MP3 and AAC appear only when Windows has the encoder (not on N editions without the Media Feature Pack)." />
+                        <TextBlock Text="{Binding FormatHint}"
+                                   Foreground="Gray"
+                                   FontSize="11"
+                                   TextWrapping="Wrap" />
                     </StackPanel>
 
-                    <!-- MP3 Bitrate (only visible when MP3 is selected) -->
+                    <!-- Bitrate (MP3 / AAC only) -->
                     <StackPanel Spacing="5"
-                                IsVisible="{Binding OutputFormat, Converter={x:Static ObjectConverters.Equal}, ConverterParameter={x:Static enums:OutputFormat.Mp3}}">
-                        <TextBlock Text="MP3 Bitrate (kbps)"
+                                IsVisible="{Binding IsCompressedFormat}">
+                        <TextBlock Text="Bitrate (kbps)"
                                    Foreground="LightGray" />
-                        <ComboBox ItemsSource="{Binding AvailableMp3Bitrates}"
-                                  SelectedItem="{Binding Mp3Bitrate}"
+                        <ComboBox ItemsSource="{Binding AvailableBitrates}"
+                                  SelectedItem="{Binding Bitrate}"
                                   HorizontalAlignment="Stretch"
-                                  ToolTip.Tip="MP3 encoding bitrate" />
+                                  ToolTip.Tip="Encoding bitrate. Higher means better quality and larger files." />
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -79,6 +83,7 @@
                                    Foreground="LightGray" />
                         <ComboBox ItemsSource="{Binding AvailableBitsPerSample}"
                                   SelectedItem="{Binding BitsPerSample}"
+                                  IsEnabled="{Binding !IsCompressedFormat}"
                                   HorizontalAlignment="Stretch"
                                   ToolTip.Tip="Audio bit depth (8, 16, 24, or 32 bits)" />
                     </StackPanel>
