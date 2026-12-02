@@ -17,19 +17,55 @@
             IsActive="{Binding IsMicrophoneLive}"
             AudioSamples="{Binding AudioSamples}" />
 
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+        <!-- Input level: live while the microphone is armed, so the gain can be set before recording -->
+        <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,8,0,0">
+            <controls:LevelMeterControl Grid.Column="0"
+                                        Height="12"
+                                        VerticalAlignment="Center"
+                                        Level="{Binding AverageLevel}"
+                                        Peak="{Binding PeakLevel}"
+                                        ToolTip.Tip="Input level (dBFS). Keep peaks in the green/yellow zone; red means little headroom left." />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding PeakDbText}"
+                       MinWidth="64"
+                       Margin="10,0,0,0"
+                       FontSize="12"
+                       Foreground="LightGray"
+                       TextAlignment="Right"
+                       VerticalAlignment="Center" />
+            <Border Grid.Column="2"
+                    Margin="8,0,0,0"
+                    Padding="8,2"
+                    CornerRadius="4"
+                    Background="#E83B3B"
+                    VerticalAlignment="Center"
+                    IsVisible="{Binding IsClipping}"
+                    ToolTip.Tip="The input reached full scale and is distorted. Lower the microphone gain in Windows Sound settings.">
+                <TextBlock Text="CLIP" FontWeight="Bold" FontSize="11" Foreground="White" />
+            </Border>
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="16" Margin="0,10,0,0">
             <Button Command="{Binding StartRecordingCommand}"
-                    Margin="0,10,10,0"
-                    IsEnabled="{Binding !IsRecording}"
-                    ToolTip.Tip="Start Recording">
+                    ToolTip.Tip="Start recording">
+                <Image Source="{SvgImage /Assets/play.svg}" Width="25" Height="25" />
+            </Button>
+
+            <Button Command="{Binding PauseRecordingCommand}"
+                    IsVisible="{Binding !IsPaused}"
+                    ToolTip.Tip="Pause recording (audio while paused is not recorded)">
+                <Image Source="{SvgImage /Assets/pause.svg}" Width="25" Height="25" />
+            </Button>
+
+            <Button Command="{Binding ResumeRecordingCommand}"
+                    IsVisible="{Binding IsPaused}"
+                    ToolTip.Tip="Resume recording">
                 <Image Source="{SvgImage /Assets/play.svg}" Width="25" Height="25" />
             </Button>
 
             <Button Command="{Binding StopRecordingCommand}"
-                    IsEnabled="{Binding IsRecording}"
-                    Margin="10,10,0,0"
-                    ToolTip.Tip="Stop Recording">
-                <Image Source="{SvgImage /Assets/pause.svg}" Width="25" Height="25" />
+                    ToolTip.Tip="Stop and save the recording">
+                <PathIcon Data="{StaticResource StopIcon}" Width="22" Height="22" />
             </Button>
         </StackPanel>
 

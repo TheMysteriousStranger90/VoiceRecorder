@@ -36,6 +36,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
     private readonly AppPaths _appPaths;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<RecordingViewModel> _logger;
+    private readonly ClipLatch _clipLatch;
     private readonly CompositeDisposable _disposables = [];
     private readonly Subject<string> _deviceRequests = new();
     private readonly Subject<Unit> _deviceListChanges = new();
@@ -56,6 +57,8 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
     private float[] _audioSamples = [];
     private float _peakLevel;
     private float _averageLevel;
+    private bool _isClipping;
+    private string _peakDbText = string.Empty;
     private string _recordingSize = "0 KB";
 
     public ObservableCollection<VoiceFilterViewModel> AvailableFilters { get; }
@@ -158,6 +161,20 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         private set => this.RaiseAndSetIfChanged(ref _averageLevel, value);
     }
 
+    /// <summary>True for two seconds after the input reached full scale: lower the microphone gain.</summary>
+    public bool IsClipping
+    {
+        get => _isClipping;
+        private set => this.RaiseAndSetIfChanged(ref _isClipping, value);
+    }
+
+    /// <summary>Peak level as text, e.g. "-12.5 dB".</summary>
+    public string PeakDbText
+    {
+        get => _peakDbText;
+        private set => this.RaiseAndSetIfChanged(ref _peakDbText, value);
+    }
+
     public string RecordingSize
     {
         get => _recordingSize;
@@ -178,6 +195,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         _appPaths = appPaths;
         _timeProvider = timeProvider;
         _logger = logger;
+        _clipLatch = new ClipLatch(timeProvider, TimeSpan.FromSeconds(2));
 
         _recorder.AudioDataAvailable += OnAudioDataAvailable;
         _recorder.RecordingStarted += OnRecordingStarted;
@@ -483,6 +501,8 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         {
             PeakLevel = e.PeakLevel;
             AverageLevel = e.AverageLevel;
+            IsClipping = _clipLatch.Update(e.PeakLevel);
+            PeakDbText = string.Create(CultureInfo.InvariantCulture, $"{LevelMeterMath.ToDbfs(e.PeakLevel):0.0} dB");
         });
     }
 
@@ -509,6 +529,9 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         {
             ResetRecordingState();
             IsMicrophoneLive = false;
+            _clipLatch.Reset();
+            IsClipping = false;
+            PeakDbText = string.Empty;
             _activeDeviceId = null;
             StatusMessage = e.Message;
 
