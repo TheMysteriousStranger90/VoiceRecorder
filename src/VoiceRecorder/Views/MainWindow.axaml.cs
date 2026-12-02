@@ -3,9 +3,9 @@ using System.Diagnostics.CodeAnalysis;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Markup.Xaml.Styling;
-using Avalonia.Threading;
-using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
 using VoiceRecorder.ViewModels;
@@ -16,19 +16,24 @@ namespace VoiceRecorder.Views;
     Justification = "Window class used across assemblies")]
 public partial class MainWindow : Window
 {
-    private readonly IThemeService _themeService;
+    private readonly IThemeService? _themeService;
+    private readonly ILogger? _logger;
     private bool _isClosing;
 
+    /// <summary>Used by the XAML runtime loader and the designer.</summary>
     public MainWindow()
     {
         InitializeComponent();
+    }
+
+    internal MainWindow(MainWindowViewModel viewModel, IThemeService themeService, ILogger<MainWindow> logger)
+        : this()
+    {
+        _themeService = themeService;
+        _logger = logger;
+        DataContext = viewModel;
+
         Closing += OnWindowClosing;
-
-        _themeService = App.ServiceProvider?.GetRequiredService<IThemeService>()
-                        ?? new VoiceRecorder.Services.ThemeService();
-
-        DataContext = new MainWindowViewModel(_themeService);
-
         _themeService.ThemeChanged += OnThemeChanged;
         ApplyTheme(_themeService.CurrentTheme);
     }
@@ -57,36 +62,35 @@ public partial class MainWindow : Window
         }
     }
 
+    // Event handler: async void is the only option here. The first Closing is cancelled so the
+    // view model can stop recording/playback, then the window closes itself.
     private async void OnWindowClosing(object? sender, CancelEventArgs e)
     {
-        if (_isClosing)
+        if (_isClosing || DataContext is not MainWindowViewModel viewModel)
         {
             return;
         }
 
-        if (DataContext is MainWindowViewModel viewModel)
-        {
-            e.Cancel = true;
-            _isClosing = true;
+        e.Cancel = true;
+        _isClosing = true;
 
-            try
+        try
+        {
+            if (_themeService != null)
             {
                 _themeService.ThemeChanged -= OnThemeChanged;
-
-                await viewModel.OnWindowClosingAsync().ConfigureAwait(false);
-
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    Closing -= OnWindowClosing;
-                    DataContext = null;
-                    Close();
-                });
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Error during window closing: {ex.Message}");
-                _isClosing = false;
-            }
+
+            await viewModel.OnWindowClosingAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _logger?.WindowClosingFailed(ex);
+        }
+        finally
+        {
+            Closing -= OnWindowClosing;
+            Close();
         }
     }
 

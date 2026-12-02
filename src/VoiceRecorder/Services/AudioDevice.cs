@@ -1,46 +1,65 @@
-﻿using System.Diagnostics;
-using CSCore.CoreAudioAPI;
+﻿using CSCore.CoreAudioAPI;
+using Microsoft.Extensions.Logging;
 using VoiceRecorder.Exceptions;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
 
 namespace VoiceRecorder.Services;
 
-internal sealed class AudioDevice : IAudioDevice
+/// <summary>
+/// Capture device enumeration and change notifications. The Core Audio enumerator is created
+/// lazily on first use, so a broken audio stack surfaces as an <see cref="AudioDeviceException"/>
+/// from a call instead of failing application start-up.
+/// </summary>
+internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
 {
-    private MMDeviceEnumerator? _mmdeviceEnumerator;
-    private bool _disposed;
+    private const int DefaultSampleRate = 44100;
+    private const int DefaultChannels = 2;
+
     private readonly SemaphoreSlim _deviceLock = new(1, 1);
+    private MMDeviceEnumerator? _enumerator;
     private MMNotificationClient? _notificationClient;
+    private bool _disposed;
 
     public event EventHandler<AudioDeviceChangedEventArgs>? DeviceChanged;
     public event EventHandler<AudioDeviceChangedEventArgs>? DeviceRemoved;
     public event EventHandler<AudioDeviceChangedEventArgs>? DefaultDeviceChanged;
 
-    public AudioDevice()
+    /// <summary>Returns the enumerator, creating it on first use. Call while holding <see cref="_deviceLock"/>.</summary>
+    private MMDeviceEnumerator GetEnumerator()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_enumerator != null)
+        {
+            return _enumerator;
+        }
+
         try
         {
-            _mmdeviceEnumerator = new MMDeviceEnumerator();
-            InitializeDeviceNotifications();
+            _enumerator = new MMDeviceEnumerator();
         }
         catch (CoreAudioAPIException ex)
         {
-            Debug.WriteLine($"Error initializing MMDeviceEnumerator: {ex.Message}");
+            logger.EnumeratorInitializationFailed(ex);
             throw new AudioDeviceException(
                 AudioDeviceErrorType.InitializationFailed,
                 "Failed to initialize audio device enumerator. Please check your audio drivers.",
                 ex);
         }
+
+        InitializeDeviceNotifications(_enumerator);
+        return _enumerator;
     }
 
-    private void InitializeDeviceNotifications()
+    private void InitializeDeviceNotifications(MMDeviceEnumerator enumerator)
     {
         try
         {
-            _notificationClient = new MMNotificationClient(_mmdeviceEnumerator!);
+            _notificationClient = new MMNotificationClient(enumerator);
             _notificationClient.DeviceAdded += OnDeviceAdded;
             _notificationClient.DeviceRemoved += OnDeviceRemoved;
             _notificationClient.DeviceStateChanged += OnDeviceStateChanged;
@@ -48,25 +67,25 @@ internal sealed class AudioDevice : IAudioDevice
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Failed to initialize device notifications: {ex.Message}");
+            logger.NotificationsUnavailable(ex);
         }
     }
 
     private void OnDeviceAdded(object? sender, DeviceNotificationEventArgs e)
     {
-        Debug.WriteLine($"Device added: {e.DeviceId}");
+        logger.DeviceNotification("added", e.DeviceId);
         DeviceChanged?.Invoke(this, new AudioDeviceChangedEventArgs(e.DeviceId, AudioDeviceChangeType.Added));
     }
 
     private void OnDeviceRemoved(object? sender, DeviceNotificationEventArgs e)
     {
-        Debug.WriteLine($"Device removed: {e.DeviceId}");
+        logger.DeviceNotification("removed", e.DeviceId);
         DeviceRemoved?.Invoke(this, new AudioDeviceChangedEventArgs(e.DeviceId, AudioDeviceChangeType.Removed));
     }
 
     private void OnDeviceStateChanged(object? sender, DeviceStateChangedEventArgs e)
     {
-        Debug.WriteLine($"Device state changed: {e.DeviceId} -> {e.DeviceState}");
+        logger.DeviceStateChanged(e.DeviceState, e.DeviceId);
         DeviceChanged?.Invoke(this, new AudioDeviceChangedEventArgs(e.DeviceId, AudioDeviceChangeType.StateChanged));
     }
 
@@ -74,7 +93,7 @@ internal sealed class AudioDevice : IAudioDevice
     {
         if (e.DataFlow == DataFlow.Capture)
         {
-            Debug.WriteLine($"Default capture device changed: {e.DeviceId}");
+            logger.DeviceNotification("became default", e.DeviceId);
             DefaultDeviceChanged?.Invoke(this,
                 new AudioDeviceChangedEventArgs(e.DeviceId, AudioDeviceChangeType.DefaultChanged));
         }
@@ -90,58 +109,47 @@ internal sealed class AudioDevice : IAudioDevice
         {
             return await Task.Run(() =>
             {
+                var enumerator = GetEnumerator();
                 var deviceInfoList = new List<AudioDeviceInfo>();
 
                 try
                 {
-                    if (_mmdeviceEnumerator != null)
-                    {
-                        var devices = _mmdeviceEnumerator
-                            .EnumAudioEndpoints(DataFlow.Capture, DeviceState.Active)
-                            .ToList();
+                    var devices = enumerator
+                        .EnumAudioEndpoints(DataFlow.Capture, DeviceState.Active)
+                        .ToList();
 
-                        string? defaultDeviceId = null;
+                    string? defaultDeviceId = GetDefaultDeviceId(enumerator);
+
+                    foreach (var device in devices)
+                    {
                         try
                         {
-                            var defaultDevice =
-                                _mmdeviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console);
-                            defaultDeviceId = defaultDevice.DeviceID;
-                        }
-                        catch (CoreAudioAPIException)
-                        {
-                            // No default device available
-                        }
-
-                        foreach (var device in devices)
-                        {
-                            try
+                            var (sampleRate, channels) = GetMixFormat(device);
+                            var deviceInfo = new AudioDeviceInfo
                             {
-                                var deviceInfo = new AudioDeviceInfo
-                                {
-                                    Id = device.DeviceID,
-                                    Name = device.FriendlyName,
-                                    State = device.DeviceState,
-                                    IsDefault = device.DeviceID == defaultDeviceId,
-                                    SampleRate = GetDeviceSampleRate(device),
-                                    Channels = GetDeviceChannels(device)
-                                };
-                                deviceInfoList.Add(deviceInfo);
+                                Id = device.DeviceID,
+                                Name = device.FriendlyName,
+                                State = device.DeviceState,
+                                IsDefault = device.DeviceID == defaultDeviceId,
+                                SampleRate = sampleRate,
+                                Channels = channels
+                            };
+                            deviceInfoList.Add(deviceInfo);
 
-                                Debug.WriteLine(
-                                    $"Found device: {deviceInfo.Name} (Default: {deviceInfo.IsDefault}, {deviceInfo.SampleRate}Hz, {deviceInfo.Channels}ch)");
-                            }
-                            catch (Exception ex)
-                            {
-                                Debug.WriteLine($"Error getting device info: {ex.Message}");
-                            }
+                            logger.DeviceFound(deviceInfo.Name, deviceInfo.IsDefault, sampleRate, channels);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.DeviceInfoFailed(ex);
                         }
                     }
                 }
                 catch (CoreAudioAPIException ex)
                 {
-                    Debug.WriteLine($"Error enumerating devices: {ex.Message}");
+                    logger.EnumerationFailed(ex);
                 }
 
+                logger.DevicesEnumerated(deviceInfoList.Count);
                 return (IReadOnlyList<AudioDeviceInfo>)deviceInfoList;
             }, cancellationToken).ConfigureAwait(false);
         }
@@ -151,38 +159,38 @@ internal sealed class AudioDevice : IAudioDevice
         }
     }
 
-    private static int GetDeviceSampleRate(MMDevice device)
+    private string? GetDefaultDeviceId(MMDeviceEnumerator enumerator)
     {
         try
         {
-            using var audioClient = AudioClient.FromMMDevice(device);
-            var format = audioClient.GetMixFormat();
-            return format.SampleRate;
+            return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console).DeviceID;
         }
-        catch
+        catch (CoreAudioAPIException ex)
         {
-            return 44100;
+            logger.NoDefaultDevice(ex);
+            return null;
         }
     }
 
-    private static int GetDeviceChannels(MMDevice device)
+    private (int SampleRate, int Channels) GetMixFormat(MMDevice device)
     {
         try
         {
             using var audioClient = AudioClient.FromMMDevice(device);
             var format = audioClient.GetMixFormat();
-            return format.Channels;
+            return (format.SampleRate, format.Channels);
         }
-        catch
+        catch (Exception ex)
         {
-            return 2;
+            logger.MixFormatUnavailable(ex);
+            return (DefaultSampleRate, DefaultChannels);
         }
     }
 
     public async Task<IReadOnlyList<string>> GetAvailableDevicesAsync(CancellationToken cancellationToken = default)
     {
         var devices = await GetAvailableDevicesWithInfoAsync(cancellationToken).ConfigureAwait(false);
-        return devices.Select(d => d.Name).ToList();
+        return [.. devices.Select(d => d.Name)];
     }
 
     public async Task<string?> GetDefaultDeviceNameAsync(CancellationToken cancellationToken = default)
@@ -196,22 +204,13 @@ internal sealed class AudioDevice : IAudioDevice
             {
                 try
                 {
-                    if (_mmdeviceEnumerator != null)
-                    {
-                        var defaultDevice = _mmdeviceEnumerator.GetDefaultAudioEndpoint(
-                            DataFlow.Capture,
-                            Role.Console);
-
-                        Debug.WriteLine($"Default device: {defaultDevice.FriendlyName}");
-                        return defaultDevice.FriendlyName;
-                    }
+                    return GetEnumerator().GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console).FriendlyName;
                 }
                 catch (CoreAudioAPIException ex)
                 {
-                    Debug.WriteLine($"Error getting default device: {ex.Message}");
+                    logger.NoDefaultDevice(ex);
+                    return null;
                 }
-
-                return null;
             }, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -230,55 +229,39 @@ internal sealed class AudioDevice : IAudioDevice
         {
             return await Task.Run(() =>
             {
+                logger.DeviceRequested(deviceName);
+
                 try
                 {
-                    if (_mmdeviceEnumerator != null)
+                    var enumerator = GetEnumerator();
+                    var devices = enumerator
+                        .EnumAudioEndpoints(DataFlow.Capture, DeviceState.Active)
+                        .ToList();
+
+                    var device = devices.FirstOrDefault(d => d.FriendlyName == deviceName);
+
+                    if (device == null)
                     {
-                        var devices = _mmdeviceEnumerator
-                            .EnumAudioEndpoints(DataFlow.Capture, DeviceState.Active)
-                            .ToList();
-
-                        var device = devices.FirstOrDefault(d => d.FriendlyName == deviceName);
-
-                        if (device == null)
-                        {
-                            Debug.WriteLine($"Device '{deviceName}' not found. Available devices:");
-                            foreach (var d in devices)
-                            {
-                                Debug.WriteLine($"  - {d.FriendlyName}");
-                            }
-
-                            throw new AudioDeviceException(
-                                AudioDeviceErrorType.DeviceNotFound,
-                                $"Microphone '{deviceName}' not found. It may have been disconnected.");
-                        }
-
-                        ValidateDeviceState(device);
-
-                        Debug.WriteLine($"Selected device: {device.FriendlyName}");
-                        Debug.WriteLine($"Device ID: {device.DeviceID}");
-                        Debug.WriteLine($"Device State: {device.DeviceState}");
-                        Debug.WriteLine($"Is Default: {IsDefaultDevice(device)}");
-
-                        return device;
+                        logger.DeviceNotFound(devices.Count);
+                        throw new AudioDeviceException(
+                            AudioDeviceErrorType.DeviceNotFound,
+                            $"Microphone '{deviceName}' not found. It may have been disconnected.");
                     }
-                }
-                catch (AudioDeviceException)
-                {
-                    throw;
+
+                    ValidateDeviceState(device);
+
+                    bool isDefault = device.DeviceID == GetDefaultDeviceId(enumerator);
+                    logger.DeviceSelected(isDefault, device.DeviceState);
+                    return device;
                 }
                 catch (CoreAudioAPIException ex)
                 {
-                    Debug.WriteLine($"Error selecting device: {ex.Message}");
+                    logger.DeviceSelectionFailed(ex);
                     throw new AudioDeviceException(
                         AudioDeviceErrorType.InitializationFailed,
                         $"Failed to access microphone '{deviceName}'. Please check your audio settings.",
                         ex);
                 }
-
-                throw new AudioDeviceException(
-                    AudioDeviceErrorType.InitializationFailed,
-                    "Audio system is not initialized.");
             }, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -318,58 +301,33 @@ internal sealed class AudioDevice : IAudioDevice
             var devices = await GetAvailableDevicesAsync(cancellationToken).ConfigureAwait(false);
             return devices.Contains(deviceName);
         }
-        catch
+        catch (AudioDeviceException)
         {
             return false;
         }
     }
 
-    private bool IsDefaultDevice(MMDevice device)
-    {
-        try
-        {
-            if (_mmdeviceEnumerator != null)
-            {
-                var defaultDevice = _mmdeviceEnumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console);
-                return device.DeviceID == defaultDevice.DeviceID;
-            }
-        }
-        catch (CoreAudioAPIException ex)
-        {
-            Debug.WriteLine($"Error checking default device: {ex.Message}");
-        }
-
-        return false;
-    }
-
-    private void Dispose(bool disposing)
-    {
-        if (!_disposed)
-        {
-            if (disposing)
-            {
-                if (_notificationClient != null)
-                {
-                    _notificationClient.DeviceAdded -= OnDeviceAdded;
-                    _notificationClient.DeviceRemoved -= OnDeviceRemoved;
-                    _notificationClient.DeviceStateChanged -= OnDeviceStateChanged;
-                    _notificationClient.DefaultDeviceChanged -= OnDefaultDeviceChanged;
-                    _notificationClient.Dispose();
-                    _notificationClient = null;
-                }
-
-                _mmdeviceEnumerator?.Dispose();
-                _mmdeviceEnumerator = null;
-                _deviceLock.Dispose();
-            }
-
-            _disposed = true;
-        }
-    }
-
     public void Dispose()
     {
-        Dispose(true);
-        GC.SuppressFinalize(this);
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_notificationClient != null)
+        {
+            _notificationClient.DeviceAdded -= OnDeviceAdded;
+            _notificationClient.DeviceRemoved -= OnDeviceRemoved;
+            _notificationClient.DeviceStateChanged -= OnDeviceStateChanged;
+            _notificationClient.DefaultDeviceChanged -= OnDefaultDeviceChanged;
+            _notificationClient.Dispose();
+            _notificationClient = null;
+        }
+
+        _enumerator?.Dispose();
+        _enumerator = null;
+        _deviceLock.Dispose();
+
+        _disposed = true;
     }
 }

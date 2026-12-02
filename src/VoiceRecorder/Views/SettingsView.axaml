@@ -133,6 +133,11 @@
                         Content="Reset to Default"
                         Padding="20,10"
                         ToolTip.Tip="Reset all settings to default values" />
+
+                <Button Command="{Binding OpenLogsFolderCommand}"
+                        Content="Open Logs Folder"
+                        Padding="20,10"
+                        ToolTip.Tip="Open the folder with diagnostic logs (attach them when reporting a problem)" />
             </StackPanel>
 
             <!-- Filter Compatibility Info -->

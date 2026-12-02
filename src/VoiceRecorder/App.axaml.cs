@@ -2,14 +2,16 @@
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Microsoft.Extensions.DependencyInjection;
-using VoiceRecorder.Extensions;
+using Microsoft.Extensions.Logging;
+using VoiceRecorder.Services;
 using VoiceRecorder.Views;
 
 namespace VoiceRecorder;
 
 internal sealed class App : Application
 {
-    public static IServiceProvider? ServiceProvider { get; private set; }
+    /// <summary>Set by <see cref="Program"/>; <c>null</c> when the XAML designer creates the app.</summary>
+    public IServiceProvider? Services { get; init; }
 
     public override void Initialize()
     {
@@ -18,40 +20,12 @@ internal sealed class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        var services = new ServiceCollection();
-
-        services.AddViewModels();
-        services.AddViews();
-        services.AddServices();
-
-        ServiceProvider = services.BuildServiceProvider();
-
-        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        if (Services is not null && ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = ServiceProvider.GetRequiredService<MainWindow>();
-            desktop.Exit += OnExit;
+            GlobalExceptionHandlers.RegisterUiThread(Services.GetRequiredService<ILogger<App>>());
+            desktop.MainWindow = Services.GetRequiredService<MainWindow>();
         }
 
         base.OnFrameworkInitializationCompleted();
-    }
-
-    private void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
-    {
-        try
-        {
-            if (sender is IClassicDesktopStyleApplicationLifetime desktop)
-            {
-                desktop.MainWindow?.Close();
-            }
-
-            if (ServiceProvider is IDisposable disposable)
-            {
-                disposable.Dispose();
-            }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Error during exit: {ex.Message}");
-        }
     }
 }

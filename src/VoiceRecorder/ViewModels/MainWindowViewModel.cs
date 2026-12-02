@@ -1,23 +1,28 @@
 ﻿using System.Reactive.Disposables;
 using System.Windows.Input;
+using Microsoft.Extensions.Logging;
 using ReactiveUI;
 using VoiceRecorder.Interfaces;
-using VoiceRecorder.Models;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
-using VoiceRecorder.Services;
 
 namespace VoiceRecorder.ViewModels;
 
 internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
 {
-    private string _statusMessage = string.Empty;
-    private ViewModelBase _currentView;
-    private bool _disposed;
     private readonly IThemeService _themeService;
     private readonly ISettingsService _settingsService;
-    private bool _isLightTheme;
+    private readonly IPageFactory _pageFactory;
+    private readonly RecordingViewModel _recordingViewModel;
+    private readonly ILogger<MainWindowViewModel> _logger;
     private readonly SerialDisposable _statusSubscription = new();
+
+    private string _statusMessage = string.Empty;
+    private ViewModelBase _currentView;
+    private PageLease? _currentPage;
+    private bool _isLightTheme;
+    private bool _disposed;
 
     public string StatusMessage
     {
@@ -28,17 +33,7 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
     public ViewModelBase CurrentView
     {
         get => _currentView;
-        set
-        {
-            if (_currentView is IDisposable disposableOld && _currentView != value)
-            {
-                disposableOld.Dispose();
-            }
-
-            this.RaiseAndSetIfChanged(ref _currentView, value);
-
-            UpdateStatusSubscription(value);
-        }
+        private set => this.RaiseAndSetIfChanged(ref _currentView, value);
     }
 
     public bool IsLightTheme
@@ -56,21 +51,29 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
     public ICommand ShowSettingsCommand { get; }
     public ICommand ToggleThemeCommand { get; }
 
-    public MainWindowViewModel(IThemeService? themeService = null, ISettingsService? settingsService = null)
+    public MainWindowViewModel(
+        IThemeService themeService,
+        ISettingsService settingsService,
+        IPageFactory pageFactory,
+        RecordingViewModel recordingViewModel,
+        ILogger<MainWindowViewModel> logger)
     {
-        _themeService = themeService ?? new ThemeService();
-        _settingsService = settingsService ?? new SettingsService(AppPaths.CreateDefault());
+        _themeService = themeService;
+        _settingsService = settingsService;
+        _pageFactory = pageFactory;
+        _recordingViewModel = recordingViewModel;
+        _logger = logger;
 
         var settings = _settingsService.LoadSettings();
         _isLightTheme = settings.Theme == ThemeVariant.Second;
         _themeService.SetTheme(settings.Theme);
 
         ShowRecordingViewCommand = ReactiveCommand.Create(ShowRecordingView);
-        ShowFileExplorerCommand = ReactiveCommand.Create(ShowFileExplorer);
-        ShowSettingsCommand = ReactiveCommand.Create(ShowSettings);
+        ShowFileExplorerCommand = ReactiveCommand.Create(ShowPage<FileExplorerViewModel>);
+        ShowSettingsCommand = ReactiveCommand.Create(ShowPage<SettingsViewModel>);
         ToggleThemeCommand = ReactiveCommand.Create(ToggleTheme);
 
-        _currentView = new RecordingViewModel();
+        _currentView = _recordingViewModel;
         UpdateStatusSubscription(_currentView);
     }
 
@@ -84,48 +87,73 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
         _settingsService.SaveSettings(settings);
     }
 
+    /// <summary>The recording page is a singleton, so an active recording survives navigation.</summary>
     private void ShowRecordingView()
     {
-        CurrentView = new RecordingViewModel();
+        Navigate(_recordingViewModel, page: null);
     }
 
-    private void ShowFileExplorer()
+    private void ShowPage<TViewModel>() where TViewModel : ViewModelBase
     {
-        CurrentView = new FileExplorerViewModel();
+        PageLease page;
+        try
+        {
+            page = _pageFactory.Create<TViewModel>();
+        }
+        catch (Exception ex)
+        {
+            _logger.PageCreationFailed(typeof(TViewModel).Name, ex);
+            StatusMessage = "Failed to open the page. See the log for details.";
+            return;
+        }
+
+        Navigate(page.ViewModel, page);
     }
 
-    private void ShowSettings()
+    private void Navigate(ViewModelBase viewModel, PageLease? page)
     {
-        CurrentView = new SettingsViewModel(_settingsService, _themeService);
+        if (ReferenceEquals(viewModel, CurrentView))
+        {
+            return;
+        }
+
+        var previousPage = _currentPage;
+        _currentPage = page;
+
+        CurrentView = viewModel;
+        UpdateStatusSubscription(viewModel);
+
+        // Dispose after the new view is in place: this releases the old page's
+        // view model and its scoped services (e.g. stops file playback).
+        previousPage?.Dispose();
+
+        _logger.Navigated(viewModel.GetType().Name);
     }
 
     private void UpdateStatusSubscription(ViewModelBase viewModel)
     {
-        if (viewModel is RecordingViewModel recordingVm)
+        switch (viewModel)
         {
-            _statusSubscription.Disposable = recordingVm
-                .WhenAnyValue(x => x.StatusMessage)
-                .Subscribe(msg => StatusMessage = msg);
-        }
-        else if (viewModel is FileExplorerViewModel fileExplorerVm)
-        {
-            fileExplorerVm.StatusChanged += OnStatusChanged;
+            case RecordingViewModel recordingVm:
+                _statusSubscription.Disposable = recordingVm
+                    .WhenAnyValue(x => x.StatusMessage)
+                    .Subscribe(msg => StatusMessage = msg);
+                break;
 
-            _statusSubscription.Disposable = Disposable.Create(() =>
-            {
-                fileExplorerVm.StatusChanged -= OnStatusChanged;
-            });
-        }
-        else if (viewModel is SettingsViewModel settingsVm)
-        {
-            settingsVm.StatusChanged += OnStatusChanged;
+            case FileExplorerViewModel fileExplorerVm:
+                fileExplorerVm.StatusChanged += OnStatusChanged;
+                _statusSubscription.Disposable = Disposable.Create(() => fileExplorerVm.StatusChanged -= OnStatusChanged);
+                break;
 
-            _statusSubscription.Disposable = Disposable.Create(() => { settingsVm.StatusChanged -= OnStatusChanged; });
-        }
-        else
-        {
-            _statusSubscription.Disposable = Disposable.Empty;
-            StatusMessage = "Ready";
+            case SettingsViewModel settingsVm:
+                settingsVm.StatusChanged += OnStatusChanged;
+                _statusSubscription.Disposable = Disposable.Create(() => settingsVm.StatusChanged -= OnStatusChanged);
+                break;
+
+            default:
+                _statusSubscription.Disposable = Disposable.Empty;
+                StatusMessage = "Ready";
+                break;
         }
     }
 
@@ -134,37 +162,25 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
         StatusMessage = e.Message;
     }
 
+    /// <summary>Stops an active recording (so the file is finalized) and releases the current page.</summary>
     public async Task OnWindowClosingAsync()
     {
-        if (_currentView is FileExplorerViewModel fileExplorerViewModel)
-        {
-            await fileExplorerViewModel.StopPlaybackAsync().ConfigureAwait(false);
-        }
+        await _recordingViewModel.StopRecordingIfActiveAsync().ConfigureAwait(true);
 
-        Dispose();
-    }
-
-    private void Dispose(bool disposing)
-    {
-        if (!_disposed)
-        {
-            if (disposing)
-            {
-                _statusSubscription.Dispose();
-
-                if (_currentView is IDisposable disposable)
-                {
-                    disposable.Dispose();
-                }
-            }
-
-            _disposed = true;
-        }
+        _currentPage?.Dispose();
+        _currentPage = null;
     }
 
     public void Dispose()
     {
-        Dispose(true);
-        GC.SuppressFinalize(this);
+        if (_disposed)
+        {
+            return;
+        }
+
+        _statusSubscription.Dispose();
+        _currentPage?.Dispose();
+        _currentPage = null;
+        _disposed = true;
     }
 }

@@ -1,18 +1,22 @@
-﻿using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics.CodeAnalysis;
 using CSCore;
 using CSCore.Codecs;
 using CSCore.SoundOut;
 using CSCore.Streams.Effects;
+using Microsoft.Extensions.Logging;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Events;
 using PlaybackState = VoiceRecorder.Models.PlaybackState;
 
 namespace VoiceRecorder.Services;
 
-internal sealed class AudioPlayer : IAudioPlayer
+internal sealed class AudioPlayer(ILogger<AudioPlayer> logger) : IAudioPlayer
 {
+    /// <summary>Opens and closes a WASAPI output once so the first real playback starts faster.</summary>
+    private readonly Task _warmUpTask = Task.Run(() => WarmUpWasapiAsync(logger));
+
     private IWaveSource? _waveSource;
     private ISampleSource? _sampleSource;
     private Equalizer? _equalizer;
@@ -27,8 +31,6 @@ internal sealed class AudioPlayer : IAudioPlayer
     private readonly SemaphoreSlim _playbackLock = new(1, 1);
     private CancellationTokenSource? _playbackCts;
     private System.Threading.Timer? _progressTimer;
-    private bool _isWasapiWarmedUp;
-    private readonly object _warmupLock = new();
 
     private readonly float[] _equalizerBands = new float[10];
     private static readonly int[] BandFrequencies = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -86,11 +88,6 @@ internal sealed class AudioPlayer : IAudioPlayer
     public event EventHandler<PlaybackStatusEventArgs>? PlaybackStatusChanged;
     public event EventHandler<PlaybackProgressEventArgs>? PlaybackProgressChanged;
 
-    public AudioPlayer()
-    {
-        Task.Run(WarmUpWasapiAsync);
-    }
-
     public void SetEqualizerBand(int bandIndex, float gainDb)
     {
         if (bandIndex >= 0 && bandIndex < _equalizerBands.Length)
@@ -126,42 +123,26 @@ internal sealed class AudioPlayer : IAudioPlayer
         }
     }
 
-    private async Task WarmUpWasapiAsync()
+    private static async Task WarmUpWasapiAsync(ILogger logger)
     {
         try
         {
-            lock (_warmupLock)
-            {
-                if (_isWasapiWarmedUp)
-                {
-                    return;
-                }
-            }
-
             using var tempOut = new WasapiOut();
-
             await Task.Delay(50).ConfigureAwait(false);
-
-            lock (_warmupLock)
-            {
-                _isWasapiWarmedUp = true;
-            }
-
-            Debug.WriteLine("WASAPI warmed up successfully");
+            logger.WasapiWarmedUp();
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"WASAPI warmup failed (non-critical): {ex.Message}");
-            lock (_warmupLock)
-            {
-                _isWasapiWarmedUp = true;
-            }
+            logger.WasapiWarmUpFailed(ex);
         }
     }
 
     public async Task PlayFileAsync(string filePath, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+
+        // Never create the playback output while the warm-up output still exists.
+        await _warmUpTask.ConfigureAwait(false);
 
         await _playbackLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -203,6 +184,10 @@ internal sealed class AudioPlayer : IAudioPlayer
 
                 _playbackState = PlaybackState.Playing;
 
+                var playbackFormat = _waveSource?.WaveFormat;
+                logger.PlaybackStarted(playbackFormat?.SampleRate ?? 0, playbackFormat?.Channels ?? 0, Duration);
+                logger.PlayingFile(filePath);
+
                 StartProgressTimer();
 
                 PlaybackStatusChanged?.Invoke(this, new PlaybackStatusEventArgs(
@@ -217,7 +202,7 @@ internal sealed class AudioPlayer : IAudioPlayer
             }
             catch (IOException ex)
             {
-                Debug.WriteLine($"IO error during playback: {ex.Message}");
+                logger.PlaybackFailed("file access error", ex);
                 _currentFilePath = null;
                 _playbackState = PlaybackState.Stopped;
                 PlaybackStatusChanged?.Invoke(this, new PlaybackStatusEventArgs(
@@ -226,7 +211,7 @@ internal sealed class AudioPlayer : IAudioPlayer
             }
             catch (NotSupportedException ex)
             {
-                Debug.WriteLine($"Unsupported format: {ex.Message}");
+                logger.PlaybackFailed("unsupported format", ex);
                 _currentFilePath = null;
                 _playbackState = PlaybackState.Stopped;
                 PlaybackStatusChanged?.Invoke(this, new PlaybackStatusEventArgs(
@@ -235,7 +220,7 @@ internal sealed class AudioPlayer : IAudioPlayer
             }
             catch (UnauthorizedAccessException ex)
             {
-                Debug.WriteLine($"Access denied: {ex.Message}");
+                logger.PlaybackFailed("access denied", ex);
                 _currentFilePath = null;
                 _playbackState = PlaybackState.Stopped;
                 PlaybackStatusChanged?.Invoke(this, new PlaybackStatusEventArgs(
@@ -269,7 +254,7 @@ internal sealed class AudioPlayer : IAudioPlayer
                     }
                     catch (InvalidOperationException ex)
                     {
-                        Debug.WriteLine($"Error pausing playback: {ex.Message}");
+                        logger.PlaybackOperationFailed("pause", ex);
                     }
                 }, cancellationToken).ConfigureAwait(false);
             }
@@ -300,7 +285,7 @@ internal sealed class AudioPlayer : IAudioPlayer
                     }
                     catch (InvalidOperationException ex)
                     {
-                        Debug.WriteLine($"Error resuming playback: {ex.Message}");
+                        logger.PlaybackOperationFailed("resume", ex);
                     }
                 }, cancellationToken).ConfigureAwait(false);
             }
@@ -334,7 +319,7 @@ internal sealed class AudioPlayer : IAudioPlayer
     public async Task SetPlaybackSpeedAsync(float speed, CancellationToken cancellationToken = default)
     {
         await Task.CompletedTask;
-        Debug.WriteLine($"Playback speed change requested: {speed}x (not implemented)");
+        logger.PlaybackSpeedNotImplemented(speed);
     }
 
     private void StartProgressTimer()
@@ -390,7 +375,7 @@ internal sealed class AudioPlayer : IAudioPlayer
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"Error stopping soundOut: {ex.Message}");
+                    logger.PlaybackCleanupFailed("output (stop)", ex);
                 }
 
                 try
@@ -399,7 +384,7 @@ internal sealed class AudioPlayer : IAudioPlayer
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"Error disposing soundOut: {ex.Message}");
+                    logger.PlaybackCleanupFailed("output", ex);
                 }
 
                 _soundOut = null;
@@ -416,7 +401,7 @@ internal sealed class AudioPlayer : IAudioPlayer
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"Error disposing waveSource: {ex.Message}");
+                    logger.PlaybackCleanupFailed("source", ex);
                 }
 
                 _waveSource = null;
@@ -430,6 +415,7 @@ internal sealed class AudioPlayer : IAudioPlayer
         if (_playbackState != PlaybackState.Stopped)
         {
             _playbackState = PlaybackState.Stopped;
+            logger.PlaybackStopped();
             PlaybackStatusChanged?.Invoke(this, new PlaybackStatusEventArgs(
                 PlaybackState.Stopped,
                 fileForEvent ?? string.Empty));
@@ -476,7 +462,7 @@ internal sealed class AudioPlayer : IAudioPlayer
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Error during dispose: {ex.Message}");
+                logger.DisposeFailed(ex);
             }
 
             _playbackCts?.Dispose();

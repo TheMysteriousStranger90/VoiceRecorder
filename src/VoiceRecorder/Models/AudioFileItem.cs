@@ -1,8 +1,5 @@
 ﻿using System.Globalization;
-using CSCore;
-using CSCore.Codecs;
 using ReactiveUI;
-using VoiceRecorder.Exceptions;
 
 namespace VoiceRecorder.Models;
 
@@ -74,7 +71,10 @@ internal sealed class AudioFileItem : ReactiveObject
         }
     }
 
-    public AudioFileItem(string fullPath, string basePath)
+    /// <param name="fullPath">Absolute path of an existing audio file.</param>
+    /// <param name="basePath">Recordings root, used to build <see cref="RelativePath"/>.</param>
+    /// <param name="duration">Duration read from the file, or <see cref="TimeSpan.Zero"/> when unknown.</param>
+    public AudioFileItem(string fullPath, string basePath, TimeSpan duration)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
@@ -92,16 +92,6 @@ internal sealed class AudioFileItem : ReactiveObject
         var fileInfo = new FileInfo(fullPath);
         _dateCreated = fileInfo.CreationTime;
         _size = fileInfo.Length;
-
-        try
-        {
-            using IWaveSource waveSource = CodecFactory.Instance.GetCodec(fullPath);
-            _duration = waveSource.GetLength();
-        }
-        catch (UnsupportedCodecException ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Unsupported codec for {fullPath}: {ex.Message}");
-            _duration = TimeSpan.Zero;
-        }
+        _duration = duration;
     }
 }

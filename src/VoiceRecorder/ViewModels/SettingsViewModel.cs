@@ -1,11 +1,13 @@
 ﻿using System.Collections.ObjectModel;
 using System.Windows.Input;
+using Microsoft.Extensions.Logging;
 using ReactiveUI;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
-using VoiceRecorder.Services;
+using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.ViewModels;
 
@@ -13,6 +15,8 @@ internal sealed class SettingsViewModel : ViewModelBase
 {
     private readonly ISettingsService _settingsService;
     private readonly IThemeService _themeService;
+    private readonly AppPaths _appPaths;
+    private readonly ILogger<SettingsViewModel> _logger;
     private int _sampleRate;
     private int _bitsPerSample;
     private int _channels;
@@ -94,13 +98,20 @@ internal sealed class SettingsViewModel : ViewModelBase
 
     public ICommand SaveSettingsCommand { get; }
     public ICommand ResetSettingsCommand { get; }
+    public ICommand OpenLogsFolderCommand { get; }
 
     public event EventHandler<StatusChangedEventArgs>? StatusChanged;
 
-    public SettingsViewModel(ISettingsService? settingsService = null, IThemeService? themeService = null)
+    public SettingsViewModel(
+        ISettingsService settingsService,
+        IThemeService themeService,
+        AppPaths appPaths,
+        ILogger<SettingsViewModel> logger)
     {
-        _settingsService = settingsService ?? new SettingsService(AppPaths.CreateDefault());
-        _themeService = themeService ?? new ThemeService();
+        _settingsService = settingsService;
+        _themeService = themeService;
+        _appPaths = appPaths;
+        _logger = logger;
 
         AvailableSampleRates =
         [
@@ -124,6 +135,7 @@ internal sealed class SettingsViewModel : ViewModelBase
 
         SaveSettingsCommand = ReactiveCommand.Create(SaveSettings);
         ResetSettingsCommand = ReactiveCommand.Create(ResetSettings);
+        OpenLogsFolderCommand = ReactiveCommand.CreateFromTask(OpenLogsFolderAsync);
 
         this.WhenAnyValue(x => x.NoiseGateThreshold)
             .Subscribe(_ => this.RaisePropertyChanged(nameof(NoiseGateThresholdText)));
@@ -190,6 +202,19 @@ internal sealed class SettingsViewModel : ViewModelBase
         NoiseGateThreshold = defaultSettings.NoiseGateThreshold;
 
         UpdateStatus("Settings reset to default");
+    }
+
+    private async Task OpenLogsFolderAsync()
+    {
+        try
+        {
+            await Task.Run(() => ShellLauncher.OpenFolder(_appPaths.LogsDirectory)).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _logger.ShellOpenFailed("logs folder", ex);
+            UpdateStatus($"Cannot open logs folder: {ex.Message}");
+        }
     }
 
     private void UpdateStatus(string message)

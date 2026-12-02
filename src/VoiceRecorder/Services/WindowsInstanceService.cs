@@ -1,11 +1,11 @@
 ﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
+using Microsoft.Extensions.Logging;
+using VoiceRecorder.Logging;
 
 namespace VoiceRecorder.Services;
 
-[SupportedOSPlatform("windows")]
-internal sealed partial class WindowsInstanceService : IDisposable
+internal sealed partial class WindowsInstanceService(ILogger<WindowsInstanceService> logger) : IDisposable
 {
     private const string MutexName = "Global\\AzioVoiceRecorder_SingleInstance";
 
@@ -48,20 +48,21 @@ internal sealed partial class WindowsInstanceService : IDisposable
 
             if (!_ownsMutex)
             {
+                logger.AnotherInstanceRunning();
                 ActivateExistingWindow();
                 return false;
             }
 
             return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
         {
-            Debug.WriteLine($"Error acquiring mutex: {ex.Message}");
+            logger.SingleInstanceCheckFailed(ex);
             return true;
         }
     }
 
-    private static void ActivateExistingWindow()
+    private void ActivateExistingWindow()
     {
         try
         {
@@ -89,7 +90,7 @@ internal sealed partial class WindowsInstanceService : IDisposable
 
                         SetForegroundWindow(hWnd);
 
-                        Debug.WriteLine($"Activated existing window (PID: {process.Id})");
+                        logger.ExistingWindowActivated(process.Id);
                         break;
                     }
                 }
@@ -101,7 +102,7 @@ internal sealed partial class WindowsInstanceService : IDisposable
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Error activating existing window: {ex.Message}");
+            logger.ExistingWindowActivationFailed(ex);
         }
     }
 

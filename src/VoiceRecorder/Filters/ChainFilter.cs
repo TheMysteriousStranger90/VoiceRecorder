@@ -1,5 +1,4 @@
-﻿using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics.CodeAnalysis;
 using CSCore;
 using VoiceRecorder.Filters.Interfaces;
 
@@ -48,6 +47,9 @@ public sealed class ChainFilter : IAudioFilter
         return this;
     }
 
+    /// <summary>
+    /// Applies the filters in order. Exceptions propagate: the caller decides whether to continue without the chain.
+    /// </summary>
     public IWaveSource ApplyFilter(IWaveSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -56,16 +58,7 @@ public sealed class ChainFilter : IAudioFilter
 
         foreach (var filter in _filters)
         {
-            try
-            {
-                result = filter.ApplyFilter(result);
-                Debug.WriteLine($"ChainFilter: Applied {filter.Name}");
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"ChainFilter: Failed to apply {filter.Name}: {ex.Message}");
-                // Continue with the current result
-            }
+            result = filter.ApplyFilter(result);
         }
 
         return result;

@@ -1,4 +1,5 @@
-﻿using VoiceRecorder.Models;
+﻿using Microsoft.Extensions.Logging.Abstractions;
+using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Services;
 
@@ -15,7 +16,7 @@ public sealed class SettingsServiceTests : IDisposable
         _paths = new AppPaths(
             RecordingsDirectory: Path.Combine(_root.FullName, "Recordings"),
             SettingsDirectory: Path.Combine(_root.FullName, "AppData"));
-        _service = new SettingsService(_paths);
+        _service = new SettingsService(_paths, NullLogger<SettingsService>.Instance);
     }
 
     [Fact]

@@ -5,9 +5,11 @@ using CSCore.CoreAudioAPI;
 using CSCore.MediaFoundation;
 using CSCore.SoundIn;
 using CSCore.Streams;
+using Microsoft.Extensions.Logging;
 using VoiceRecorder.Exceptions;
 using VoiceRecorder.Filters.Interfaces;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
@@ -15,7 +17,7 @@ using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.Services;
 
-internal sealed class AudioRecorder : IAudioRecorder
+internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecorder
 {
     private WasapiCapture? _capture;
     private IDisposable? _writerDisposable;
@@ -24,8 +26,8 @@ internal sealed class AudioRecorder : IAudioRecorder
     private MMDevice? _currentDevice;
 
     private readonly SemaphoreSlim _recordingLock = new(1, 1);
-    private readonly object _writerLock = new();
-    private readonly object _stateLock = new();
+    private readonly Lock _writerLock = new();
+    private readonly Lock _stateLock = new();
     private bool _disposed;
     private volatile bool _isWriting;
     private volatile bool _isInitialized;
@@ -36,7 +38,7 @@ internal sealed class AudioRecorder : IAudioRecorder
 
     private float _peakLevel;
     private float _averageLevel;
-    private readonly object _levelLock = new();
+    private readonly Lock _levelLock = new();
 
     private const int PreRollBufferMs = 500;
     private byte[]? _preRollBuffer;
@@ -104,7 +106,7 @@ internal sealed class AudioRecorder : IAudioRecorder
                 throw new AudioDeviceException(errorType, userMessage);
             }
 
-            Debug.WriteLine($"Device set: {device.FriendlyName}");
+            logger.DeviceSet(device.FriendlyName);
         }
         finally
         {
@@ -144,7 +146,12 @@ internal sealed class AudioRecorder : IAudioRecorder
             };
             _capture.Initialize();
 
-            Debug.WriteLine($"Capture initialized: {_currentDevice.FriendlyName}, Format: {_capture.WaveFormat}");
+            var captureFormat = _capture.WaveFormat;
+            logger.CaptureInitialized(
+                captureFormat.SampleRate,
+                captureFormat.BitsPerSample,
+                captureFormat.Channels,
+                captureFormat.WaveFormatTag);
 
             _soundInSource = new SoundInSource(_capture) { FillWithZeros = false };
 
@@ -181,52 +188,47 @@ internal sealed class AudioRecorder : IAudioRecorder
 
             _recordingStopwatch.Restart();
 
-            Debug.WriteLine("Recording started successfully");
+            var outputWaveFormat = _processedSource.WaveFormat;
+            logger.RecordingStarted(
+                outputWaveFormat.SampleRate,
+                outputWaveFormat.BitsPerSample,
+                outputWaveFormat.Channels,
+                outputFormat,
+                filter?.Name ?? "none");
+            logger.RecordingFile(outputFilePath);
 
             RecordingStarted?.Invoke(this, EventArgs.Empty);
         }
-        catch (AudioDeviceException)
+        catch (Exception ex) when (ex is AudioDeviceException or AudioRecorderException or InvalidOperationException)
         {
-            CleanupRecordingResources();
-            IsRecording = false;
-            _isWriting = false;
-            throw;
-        }
-        catch (AudioRecorderException)
-        {
-            CleanupRecordingResources();
-            IsRecording = false;
-            _isWriting = false;
-            throw;
-        }
-        catch (InvalidOperationException)
-        {
-            CleanupRecordingResources();
-            IsRecording = false;
-            _isWriting = false;
+            ResetAfterFailedStart();
             throw;
         }
         catch (CoreAudioAPIException ex)
         {
-            Debug.WriteLine($"CoreAudioAPI error: {ex.Message}, ErrorCode: {ex.ErrorCode}");
-            CleanupRecordingResources();
-            IsRecording = false;
-            _isWriting = false;
+            logger.CoreAudioError(ex.ErrorCode, ex);
+            ResetAfterFailedStart();
 
             var (errorType, userMessage) = ClassifyCoreAudioException(ex, _currentDevice?.FriendlyName ?? "Unknown");
             throw new AudioDeviceException(errorType, userMessage, ex);
         }
         catch (Exception ex)
         {
-            CleanupRecordingResources();
-            IsRecording = false;
-            _isWriting = false;
+            logger.StartFailed(ex);
+            ResetAfterFailedStart();
             throw new AudioRecorderException("Failed to start recording", ex);
         }
         finally
         {
             _recordingLock.Release();
         }
+    }
+
+    private void ResetAfterFailedStart()
+    {
+        CleanupRecordingResources();
+        IsRecording = false;
+        _isWriting = false;
     }
 
     private static OutputFormat GetOutputFormatFromPath(string filePath)
@@ -254,13 +256,13 @@ internal sealed class AudioRecorder : IAudioRecorder
             waited += checkIntervalMs;
         }
 
-        if (!_isInitialized)
+        if (_isInitialized)
         {
-            Debug.WriteLine("Warning: Capture ready timeout, proceeding anyway");
+            logger.CaptureReady(waited);
         }
         else
         {
-            Debug.WriteLine($"Capture ready after {waited}ms");
+            logger.CaptureReadyTimeout(waited);
         }
 
         _isPreRolling = false;
@@ -283,11 +285,11 @@ internal sealed class AudioRecorder : IAudioRecorder
                 {
                     WriteToOutput(_preRollBuffer, 0, _preRollBytesWritten);
                     Interlocked.Add(ref _bytesWritten, _preRollBytesWritten);
-                    Debug.WriteLine($"Flushed {_preRollBytesWritten} bytes from pre-roll buffer");
+                    logger.PreRollFlushed(_preRollBytesWritten);
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"Error flushing pre-roll buffer: {ex.Message}");
+                    logger.PreRollFlushFailed(ex);
                 }
             }
         }
@@ -295,13 +297,13 @@ internal sealed class AudioRecorder : IAudioRecorder
         _preRollBytesWritten = 0;
     }
 
-    private static void PrimeFilterChain(IWaveSource processedSource, int bufferSize)
+    private void PrimeFilterChain(IWaveSource processedSource, int bufferSize)
     {
         try
         {
             byte[] primeBuffer = new byte[bufferSize];
             int primeSamples = 0;
-            int maxPrimeSamples = 3;
+            const int maxPrimeSamples = 3;
 
             while (primeSamples < maxPrimeSamples)
             {
@@ -311,11 +313,11 @@ internal sealed class AudioRecorder : IAudioRecorder
                 primeSamples++;
             }
 
-            Debug.WriteLine($"Filter chain primed with {primeSamples} buffer reads");
+            logger.FilterChainPrimed(primeSamples);
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Error priming filter chain: {ex.Message}");
+            logger.FilterChainPrimeFailed(ex);
         }
     }
 
@@ -330,34 +332,38 @@ internal sealed class AudioRecorder : IAudioRecorder
         return Math.Clamp(bufferSize, 4096, 65536);
     }
 
-    private static IWriteable CreateWriter(string filePath, WaveFormat format, OutputFormat outputFormat)
+    private IWriteable CreateWriter(string filePath, WaveFormat format, OutputFormat outputFormat)
     {
         try
         {
             return outputFormat switch
             {
                 OutputFormat.Wav => new WaveWriter(filePath, format),
-                OutputFormat.Mp3 => CreateMp3Encoder(filePath, format),
-                OutputFormat.Aac => CreateAacEncoder(filePath, format),
+                OutputFormat.Mp3 => CreateCompressedEncoder(filePath, format, OutputFormat.Mp3),
+                OutputFormat.Aac => CreateCompressedEncoder(filePath, format, OutputFormat.Aac),
                 _ => new WaveWriter(filePath, format)
             };
         }
         catch (Exception ex) when (ex is not NotSupportedException)
         {
-            throw new AudioRecorderException($"Failed to create output file: {filePath}", ex);
+            throw new AudioRecorderException("Failed to create the output file.", ex);
         }
     }
 
-    private static MediaFoundationEncoder CreateMp3Encoder(string filePath, WaveFormat format)
+    private MediaFoundationEncoder CreateCompressedEncoder(string filePath, WaveFormat format, OutputFormat outputFormat)
     {
+        var (audioSubType, encoderName) = outputFormat == OutputFormat.Mp3
+            ? (AudioSubTypes.MpegLayer3, "MP3")
+            : (AudioSubTypes.MPEG_ADTS_AAC, "AAC");
+
         try
         {
-            var supportedFormats = MediaFoundationEncoder.GetEncoderMediaTypes(AudioSubTypes.MpegLayer3);
+            var supportedFormats = MediaFoundationEncoder.GetEncoderMediaTypes(audioSubType);
 
             if (supportedFormats.Length == 0)
             {
                 throw new NotSupportedException(
-                    "MP3 encoding is not supported on this system. " +
+                    $"{encoderName} encoding is not supported on this system. " +
                     "Please install Windows Media Feature Pack or use WAV format.");
             }
 
@@ -371,14 +377,16 @@ internal sealed class AudioRecorder : IAudioRecorder
                     supportedFormats.Select(f => $"{f.SampleRate}Hz/{f.Channels}ch").Distinct());
 
                 throw new NotSupportedException(
-                    $"MP3 encoder does not support {format.SampleRate}Hz with {format.Channels} channels. " +
+                    $"{encoderName} encoder does not support {format.SampleRate}Hz with {format.Channels} channels. " +
                     $"Supported combinations: {supportedList}. " +
-                    $"This should have been converted automatically - please report this issue.");
+                    "This should have been converted automatically - please report this issue.");
             }
 
-            var encoder = MediaFoundationEncoder.CreateMP3Encoder(format, filePath, 192000);
-            Debug.WriteLine(
-                $"MP3 encoder created successfully: {format.SampleRate}Hz, {format.Channels}ch, {format.BitsPerSample}bit");
+            var encoder = outputFormat == OutputFormat.Mp3
+                ? MediaFoundationEncoder.CreateMP3Encoder(format, filePath, 192000)
+                : MediaFoundationEncoder.CreateAACEncoder(format, filePath, 192000);
+
+            logger.EncoderCreated(encoderName, format.SampleRate, format.Channels, format.BitsPerSample);
             return encoder;
         }
         catch (NotSupportedException)
@@ -387,55 +395,9 @@ internal sealed class AudioRecorder : IAudioRecorder
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"MP3 encoder creation failed: {ex.Message}");
+            logger.EncoderCreationFailed(encoderName, ex);
             throw new NotSupportedException(
-                "Failed to create MP3 encoder. Your system may not support MP3 encoding. " +
-                "Please use WAV format instead.", ex);
-        }
-    }
-
-    private static MediaFoundationEncoder CreateAacEncoder(string filePath, WaveFormat format)
-    {
-        try
-        {
-            var supportedFormats = MediaFoundationEncoder.GetEncoderMediaTypes(AudioSubTypes.MPEG_ADTS_AAC);
-
-            if (supportedFormats.Length == 0)
-            {
-                throw new NotSupportedException(
-                    "AAC encoding is not supported on this system. " +
-                    "Please install Windows Media Feature Pack or use WAV format.");
-            }
-
-            bool isFormatSupported = supportedFormats.Any(f =>
-                f.SampleRate == format.SampleRate &&
-                f.Channels == format.Channels);
-
-            if (!isFormatSupported)
-            {
-                var supportedList = string.Join(", ",
-                    supportedFormats.Select(f => $"{f.SampleRate}Hz/{f.Channels}ch").Distinct());
-
-                throw new NotSupportedException(
-                    $"AAC encoder does not support {format.SampleRate}Hz with {format.Channels} channels. " +
-                    $"Supported combinations: {supportedList}. " +
-                    $"This should have been converted automatically - please report this issue.");
-            }
-
-            var encoder = MediaFoundationEncoder.CreateAACEncoder(format, filePath, 192000);
-            Debug.WriteLine(
-                $"AAC encoder created successfully: {format.SampleRate}Hz, {format.Channels}ch, {format.BitsPerSample}bit");
-            return encoder;
-        }
-        catch (NotSupportedException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"AAC encoder creation failed: {ex.Message}");
-            throw new NotSupportedException(
-                "Failed to create AAC encoder. Your system may not support AAC encoding. " +
+                $"Failed to create {encoderName} encoder. Your system may not support {encoderName} encoding. " +
                 "Please use WAV format instead.", ex);
         }
     }
@@ -459,7 +421,7 @@ internal sealed class AudioRecorder : IAudioRecorder
         }
     }
 
-    private static IWaveSource BuildProcessingChain(
+    private IWaveSource BuildProcessingChain(
         SoundInSource source,
         IAudioFilter? filter,
         AudioSettings? settings,
@@ -477,11 +439,11 @@ internal sealed class AudioRecorder : IAudioRecorder
                     .ToStereo();
 
                 processedSource = filter.ApplyFilter(filterCompatibleSource);
-                Debug.WriteLine($"Filter applied: {filter.GetType().Name}");
+                logger.FilterApplied(filter.Name);
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Failed to apply filter: {ex.Message}. Continuing without filter.");
+                logger.FilterApplyFailed(filter.Name, ex);
             }
         }
 
@@ -495,12 +457,11 @@ internal sealed class AudioRecorder : IAudioRecorder
                     ? processedSource.ToMono()
                     : processedSource.ToStereo();
 
-                Debug.WriteLine(
-                    $"Applied settings: {settings.SampleRate}Hz, {settings.BitsPerSample}bit, {settings.Channels}ch");
+                logger.SettingsApplied(settings.SampleRate, settings.BitsPerSample, settings.Channels);
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Failed to apply settings: {ex.Message}");
+                logger.SettingsApplyFailed(ex);
                 throw new AudioRecorderException($"Cannot apply audio settings: {ex.Message}", ex);
             }
         }
@@ -513,11 +474,12 @@ internal sealed class AudioRecorder : IAudioRecorder
         return processedSource;
     }
 
-    private static IWaveSource PrepareSourceForCompressedEncoder(IWaveSource source, OutputFormat outputFormat)
+    private IWaveSource PrepareSourceForCompressedEncoder(IWaveSource source, OutputFormat outputFormat)
     {
         var audioSubType = outputFormat == OutputFormat.Mp3
             ? AudioSubTypes.MpegLayer3
             : AudioSubTypes.MPEG_ADTS_AAC;
+        var encoderName = outputFormat.ToString();
 
         try
         {
@@ -530,8 +492,8 @@ internal sealed class AudioRecorder : IAudioRecorder
             }
 
             var currentFormat = source.WaveFormat;
-            Debug.WriteLine(
-                $"Current format before encoder preparation: {currentFormat.SampleRate}Hz, {currentFormat.Channels}ch, {currentFormat.BitsPerSample}bit");
+            logger.EncoderSourceFormat(
+                encoderName, currentFormat.SampleRate, currentFormat.Channels, currentFormat.BitsPerSample);
 
             bool isFormatSupported = supportedFormats.Any(f =>
                 f.SampleRate == currentFormat.SampleRate &&
@@ -539,7 +501,6 @@ internal sealed class AudioRecorder : IAudioRecorder
 
             if (isFormatSupported && currentFormat.BitsPerSample == 16)
             {
-                Debug.WriteLine("Format is already compatible with encoder");
                 return source;
             }
 
@@ -554,32 +515,30 @@ internal sealed class AudioRecorder : IAudioRecorder
                     .OrderBy(f => Math.Abs(f.SampleRate - currentFormat.SampleRate))
                     .First();
 
-                Debug.WriteLine($"Converting channels: {currentFormat.Channels} -> {targetFormat.Channels}");
+                logger.EncoderConversion("channels", currentFormat.Channels, targetFormat.Channels);
                 source = targetFormat.Channels == 1 ? source.ToMono() : source.ToStereo();
             }
 
             if (currentFormat.SampleRate != targetFormat.SampleRate)
             {
-                Debug.WriteLine($"Converting sample rate: {currentFormat.SampleRate}Hz -> {targetFormat.SampleRate}Hz");
+                logger.EncoderConversion("sample rate", currentFormat.SampleRate, targetFormat.SampleRate);
                 source = source.ChangeSampleRate(targetFormat.SampleRate);
             }
 
             if (currentFormat.BitsPerSample != 16)
             {
-                Debug.WriteLine($"Converting bit depth: {currentFormat.BitsPerSample}bit -> 16bit");
+                logger.EncoderConversion("bit depth", currentFormat.BitsPerSample, 16);
                 source = source.ToSampleSource().ToWaveSource(16);
             }
 
-            Debug.WriteLine(
-                $"Format prepared for {outputFormat} encoder: {source.WaveFormat.SampleRate}Hz, {source.WaveFormat.Channels}ch, {source.WaveFormat.BitsPerSample}bit");
             return source;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Error preparing source for encoder: {ex.Message}");
+            logger.EncoderSourcePreparationFailed(encoderName, ex);
             throw new AudioRecorderException(
                 $"Failed to prepare audio format for {outputFormat} encoding. " +
-                $"Your system may not support this format.", ex);
+                "Your system may not support this format.", ex);
         }
     }
 
@@ -648,11 +607,11 @@ internal sealed class AudioRecorder : IAudioRecorder
         }
         catch (ObjectDisposedException)
         {
-            // Expected during shutdown
+            // Capture is being torn down while a buffer was in flight; nothing to write any more.
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Error in OnDataAvailable: {ex.Message}");
+            logger.CaptureDataProcessingFailed(ex);
         }
     }
 
@@ -680,7 +639,7 @@ internal sealed class AudioRecorder : IAudioRecorder
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Error processing audio data: {ex.Message}");
+            logger.AudioLevelProcessingFailed(ex);
         }
     }
 
@@ -744,25 +703,14 @@ internal sealed class AudioRecorder : IAudioRecorder
 
             _recordingStopwatch.Stop();
 
-            if (_capture != null)
-            {
-                try
-                {
-                    _capture.Stop();
-                    Debug.WriteLine("Capture stopped");
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"Error stopping capture: {ex.Message}");
-                }
-            }
+            StopCapture();
 
             await Task.Delay(50, CancellationToken.None).ConfigureAwait(false);
 
             DisposeWriter();
             CleanupRecordingResources();
 
-            Debug.WriteLine($"Recording stopped. Duration: {RecordingDuration}, Bytes: {BytesRecorded}");
+            logger.RecordingStopped(RecordingDuration, BytesRecorded);
         }
         finally
         {
@@ -784,7 +732,7 @@ internal sealed class AudioRecorder : IAudioRecorder
             }
 
             _recordingStopwatch.Stop();
-            Debug.WriteLine("Recording paused");
+            logger.RecordingPaused();
         }
         finally
         {
@@ -806,11 +754,28 @@ internal sealed class AudioRecorder : IAudioRecorder
             }
 
             _recordingStopwatch.Start();
-            Debug.WriteLine("Recording resumed");
+            logger.RecordingResumed();
         }
         finally
         {
             _recordingLock.Release();
+        }
+    }
+
+    private void StopCapture()
+    {
+        if (_capture == null)
+        {
+            return;
+        }
+
+        try
+        {
+            _capture.Stop();
+        }
+        catch (Exception ex)
+        {
+            logger.CaptureStopFailed(ex);
         }
     }
 
@@ -821,11 +786,10 @@ internal sealed class AudioRecorder : IAudioRecorder
             try
             {
                 _writerDisposable?.Dispose();
-                Debug.WriteLine("Writer disposed");
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Error disposing writer: {ex.Message}");
+                logger.WriterDisposeFailed(ex);
             }
 
             _writerDisposable = null;
@@ -848,15 +812,7 @@ internal sealed class AudioRecorder : IAudioRecorder
 
         if (_capture != null)
         {
-            try
-            {
-                _capture.Stop();
-            }
-            catch
-            {
-                // Ignore
-            }
-
+            StopCapture();
             _capture.Dispose();
             _capture = null;
         }
@@ -907,6 +863,5 @@ internal sealed class AudioRecorder : IAudioRecorder
         _captureReadyEvent.Dispose();
 
         _disposed = true;
-        GC.SuppressFinalize(this);
     }
 }

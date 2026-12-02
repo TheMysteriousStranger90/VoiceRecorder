@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using VoiceRecorder.Interfaces;
 using VoiceRecorder.Models;
 using VoiceRecorder.Services;
@@ -9,39 +10,56 @@ namespace VoiceRecorder.Extensions;
 
 internal static class ServiceCollectionExtensions
 {
-    public static IServiceCollection AddServices(this IServiceCollection services)
+    /// <summary>The whole application graph; called once from <see cref="Program"/>.</summary>
+    public static IServiceCollection AddVoiceRecorder(this IServiceCollection services, AppPaths paths)
     {
-        services.AddTransient<IAudioDevice, AudioDevice>();
-        services.AddTransient<IAudioRecorder, AudioRecorder>();
-        services.AddTransient<IAudioPlayer, AudioPlayer>();
-
-        services.AddSingleton(AppPaths.CreateDefault());
+        services.AddSingleton(paths);
         services.AddSingleton(TimeProvider.System);
+        services.AddAppLogging(paths);
+
+        return services
+            .AddServices()
+            .AddViewModels()
+            .AddViews();
+    }
+
+    private static IServiceCollection AddServices(this IServiceCollection services)
+    {
+        // One device enumerator and one recorder for the app's lifetime:
+        // a recording keeps running while the user switches pages.
+        services.AddSingleton<IAudioDevice, AudioDevice>();
+        services.AddSingleton<IAudioRecorder, AudioRecorder>();
+
+        // Scoped to a page (see IPageFactory): leaving the Files page stops and releases playback.
+        services.AddScoped<IAudioPlayer, AudioPlayer>();
 
         services.AddSingleton<IThemeService, ThemeService>();
         services.AddSingleton<ISettingsService, SettingsService>();
-
-        if (Program.SingleInstance != null)
-        {
-            services.AddSingleton(Program.SingleInstance);
-        }
+        services.AddSingleton<WindowsInstanceService>();
+        services.AddSingleton<IPageFactory, PageFactory>();
 
         return services;
     }
 
-    public static IServiceCollection AddViewModels(this IServiceCollection services)
+    private static IServiceCollection AddViewModels(this IServiceCollection services)
     {
-        services.AddTransient<MainWindowViewModel>();
-        services.AddTransient<RecordingViewModel>();
-        services.AddTransient<FileExplorerViewModel>();
-        services.AddTransient<SettingsViewModel>();
+        services.AddSingleton<MainWindowViewModel>();
+        services.AddSingleton<RecordingViewModel>();
+
+        services.AddScoped<FileExplorerViewModel>();
+        services.AddScoped<SettingsViewModel>();
 
         return services;
     }
 
-    public static IServiceCollection AddViews(this IServiceCollection services)
+    private static IServiceCollection AddViews(this IServiceCollection services)
     {
-        services.AddSingleton<MainWindow>();
+        // MainWindow keeps a public parameterless constructor for the XAML loader and designer,
+        // so the DI constructor is internal and wired explicitly.
+        services.AddSingleton(sp => new MainWindow(
+            sp.GetRequiredService<MainWindowViewModel>(),
+            sp.GetRequiredService<IThemeService>(),
+            sp.GetRequiredService<ILogger<MainWindow>>()));
 
         return services;
     }

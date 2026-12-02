@@ -1,14 +1,16 @@
 ﻿using System.Collections.ObjectModel;
-using System.Diagnostics;
-using System.Globalization;
 using System.Reactive;
 using System.Windows.Input;
 using Avalonia.Threading;
+using CSCore;
+using CSCore.Codecs;
+using Microsoft.Extensions.Logging;
 using ReactiveUI;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Events;
-using VoiceRecorder.Services;
+using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.ViewModels;
 
@@ -16,6 +18,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
 {
     private readonly IAudioPlayer _player;
     private readonly AppPaths _appPaths;
+    private readonly ILogger<FileExplorerViewModel> _logger;
     private string _currentPlayingFile = string.Empty;
     private bool _isPlaying;
     private bool _isActuallyPlaying;
@@ -123,10 +126,11 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
         StatusChanged?.Invoke(this, new StatusChangedEventArgs(message));
     }
 
-    public FileExplorerViewModel(IAudioPlayer? player = null, AppPaths? appPaths = null)
+    public FileExplorerViewModel(IAudioPlayer player, AppPaths appPaths, ILogger<FileExplorerViewModel> logger)
     {
-        _appPaths = appPaths ?? AppPaths.CreateDefault();
-        _player = player ?? new AudioPlayer();
+        _appPaths = appPaths;
+        _player = player;
+        _logger = logger;
         _player.PlaybackStatusChanged += OnPlaybackStatusChanged;
         _player.PlaybackProgressChanged += OnPlaybackProgressChanged;
 
@@ -201,7 +205,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
             catch (Exception ex)
             {
                 UpdateStatus($"Error creating directory: {ex.Message}");
-                Debug.WriteLine($"Error creating directory: {ex.Message}");
+                _logger.RecordingsFolderCreateFailed(ex);
             }
 
             return;
@@ -241,17 +245,17 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
 
                                 try
                                 {
-                                    files.Add(new AudioFileItem(file, basePath));
+                                    files.Add(new AudioFileItem(file, basePath, ReadDuration(file)));
                                 }
                                 catch (Exception ex)
                                 {
-                                    Debug.WriteLine($"Error loading file info for {file}: {ex.Message}");
+                                    _logger.FileSkipped(ex);
                                 }
                             }
                         }
                         catch (Exception ex)
                         {
-                            Debug.WriteLine($"Error searching for {extension} files: {ex.Message}");
+                            _logger.FilesLoadFailed(ex);
                         }
                     }
 
@@ -259,7 +263,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"Error in LoadFoldersAndFiles: {ex.Message}");
+                    _logger.FilesLoadFailed(ex);
                     return (new List<string>(), new List<AudioFileItem>());
                 }
             }, cancellationToken).ConfigureAwait(false);
@@ -280,6 +284,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
                 }
 
                 UpdateStatus(Files.Count != 0 ? $"{Files.Count} file(s) loaded." : "No audio files found.");
+                _logger.FilesLoaded(Files.Count);
             });
         }
         catch (OperationCanceledException)
@@ -289,15 +294,13 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
         catch (Exception ex)
         {
             UpdateStatus($"Error loading files: {ex.Message}");
-            Debug.WriteLine($"Error in LoadFoldersAndFiles: {ex.Message}");
+            _logger.FilesLoadFailed(ex);
         }
     }
 
     private async Task DeleteFileAsync(AudioFileItem? fileItem)
     {
         if (fileItem == null) return;
-
-        Debug.WriteLine(string.Format(CultureInfo.InvariantCulture, "Attempting to delete: {0}", fileItem.FullPath));
 
         try
         {
@@ -322,11 +325,13 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
                 Files.Remove(fileItem);
                 UpdateStatus($"File '{fileItem.Name}' deleted.");
             });
+
+            _logger.FileDeleted();
         }
         catch (Exception ex)
         {
             UpdateStatus($"Error deleting file '{fileItem.Name}': {ex.Message}");
-            Debug.WriteLine($"Error deleting file: {ex.Message}");
+            _logger.FileDeleteFailed(ex);
         }
     }
 
@@ -371,13 +376,13 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await Task.Run(() => { Process.Start(new ProcessStartInfo(fileItem.FullPath) { UseShellExecute = true }); })
+            await Task.Run(() => ShellLauncher.Open(fileItem.FullPath))
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             UpdateStatus($"Error opening file: {ex.Message}");
-            Debug.WriteLine($"Error opening file: {ex.Message}");
+            _logger.ShellOpenFailed("recording", ex);
         }
     }
 
@@ -419,7 +424,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
             {
                 PlaybackStatus = $"Error: {e.ErrorMessage}";
                 UpdateStatus($"Error: {e.ErrorMessage}");
-                Debug.WriteLine($"Playback error: {e.ErrorMessage}");
+                _logger.PlaybackError(e.ErrorMessage);
                 IsPlaying = false;
                 IsActuallyPlaying = false;
             }
@@ -478,7 +483,23 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
         catch (Exception ex)
         {
             UpdateStatus($"Playback error: {ex.Message}");
-            Debug.WriteLine($"Playback error: {ex.Message}");
+            _logger.PlaybackStartFailed(ex);
+        }
+    }
+
+    /// <summary>Reads the duration from the file header; unknown formats show as 00:00.</summary>
+    private TimeSpan ReadDuration(string filePath)
+    {
+        try
+        {
+            using var waveSource = CodecFactory.Instance.GetCodec(filePath);
+            return waveSource.GetLength();
+        }
+        catch (Exception ex) when (ex is NotSupportedException or IOException or UnauthorizedAccessException
+                                       or ArgumentException or InvalidOperationException)
+        {
+            _logger.DurationUnavailable(filePath, ex);
+            return TimeSpan.Zero;
         }
     }
 
@@ -498,7 +519,6 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
 
                 _player.PlaybackStatusChanged -= OnPlaybackStatusChanged;
                 _player.PlaybackProgressChanged -= OnPlaybackProgressChanged;
-                _player?.Dispose();
             }
 
             _disposed = true;

@@ -17,6 +17,12 @@
         <!-- Dependency Injection -->
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
 
+        <!-- Logging: ILogger<T> everywhere, Serilog only as the file provider -->
+        <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.15" />
+        <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.15" />
+        <PackageVersion Include="Serilog.Extensions.Logging" Version="10.0.0" />
+        <PackageVersion Include="Serilog.Sinks.File" Version="7.0.0" />
+
         <!-- Audio Processing -->
         <PackageVersion Include="CSCore" Version="1.2.1.2" />
 

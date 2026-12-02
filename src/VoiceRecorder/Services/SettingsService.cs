@@ -1,10 +1,12 @@
 ﻿using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 
 namespace VoiceRecorder.Services;
 
-internal sealed class SettingsService(AppPaths paths) : ISettingsService
+internal sealed class SettingsService(AppPaths paths, ILogger<SettingsService> logger) : ISettingsService
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -31,15 +33,17 @@ internal sealed class SettingsService(AppPaths paths) : ISettingsService
                 {
                     return settings;
                 }
+
+                logger.SettingsOutOfRange();
             }
         }
         catch (JsonException ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Settings JSON error: {ex.Message}");
+            logger.SettingsJsonInvalid(ex);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            System.Diagnostics.Debug.WriteLine($"Error loading settings: {ex.Message}");
+            logger.SettingsLoadFailed(ex);
         }
 
         return new AudioSettings();
@@ -47,18 +51,28 @@ internal sealed class SettingsService(AppPaths paths) : ISettingsService
 
     public void SaveSettings(AudioSettings settings)
     {
+        if (!settings.IsValid())
+        {
+            logger.SettingsRejected();
+            return;
+        }
+
         try
         {
-            if (settings.IsValid())
-            {
-                Directory.CreateDirectory(paths.SettingsDirectory);
-                string json = JsonSerializer.Serialize(settings, SerializerOptions);
-                File.WriteAllText(paths.SettingsFilePath, json);
-            }
+            Directory.CreateDirectory(paths.SettingsDirectory);
+            string json = JsonSerializer.Serialize(settings, SerializerOptions);
+            File.WriteAllText(paths.SettingsFilePath, json);
+
+            logger.SettingsSaved(
+                settings.SampleRate,
+                settings.BitsPerSample,
+                settings.Channels,
+                settings.OutputFormat,
+                settings.Theme);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            System.Diagnostics.Debug.WriteLine($"Error saving settings: {ex.Message}");
+            logger.SettingsSaveFailed(ex);
         }
     }
 }

@@ -1,21 +1,25 @@
 ﻿using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Reactive.Concurrency;
 using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using System.Windows.Input;
 using Avalonia.Threading;
+using Microsoft.Extensions.Logging;
 using ReactiveUI;
 using VoiceRecorder.Exceptions;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Events;
-using VoiceRecorder.Services;
 using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.ViewModels;
 
+/// <summary>
+/// Recording page. Registered as a singleton so a running recording survives navigation;
+/// the injected services are owned by the DI container, not by this view model.
+/// </summary>
 internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 {
     private readonly ISettingsService _settingsService;
@@ -23,6 +27,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
     private readonly IAudioDevice _deviceService;
     private readonly AppPaths _appPaths;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<RecordingViewModel> _logger;
     private readonly CompositeDisposable _disposables = new();
     private IDisposable? _timerSubscription;
     private string _timerText = "00:00:00";
@@ -144,29 +149,28 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
     }
 
     public RecordingViewModel(
-        IAudioRecorder? recorder = null,
-        IAudioDevice? deviceService = null,
-        ISettingsService? settingsService = null,
-        AppPaths? appPaths = null,
-        TimeProvider? timeProvider = null)
+        IAudioRecorder recorder,
+        IAudioDevice deviceService,
+        ISettingsService settingsService,
+        AppPaths appPaths,
+        TimeProvider timeProvider,
+        ILogger<RecordingViewModel> logger)
     {
-        _appPaths = appPaths ?? AppPaths.CreateDefault();
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _recorder = recorder ?? new AudioRecorder();
-        _deviceService = deviceService ?? new AudioDevice();
-        _settingsService = settingsService ?? new SettingsService(_appPaths);
+        _recorder = recorder;
+        _deviceService = deviceService;
+        _settingsService = settingsService;
+        _appPaths = appPaths;
+        _timeProvider = timeProvider;
+        _logger = logger;
 
         _recorder.AudioDataAvailable += OnAudioDataAvailable;
         _recorder.RecordingStarted += OnRecordingStarted;
         _recorder.AudioLevelChanged += OnAudioLevelChanged;
         _recorder.RecordingProgressChanged += OnRecordingProgressChanged;
 
-        if (_deviceService is AudioDevice audioDevice)
-        {
-            audioDevice.DeviceChanged += OnDeviceChanged;
-            audioDevice.DeviceRemoved += OnDeviceRemoved;
-            audioDevice.DefaultDeviceChanged += OnDefaultDeviceChanged;
-        }
+        _deviceService.DeviceChanged += OnDeviceChanged;
+        _deviceService.DeviceRemoved += OnDeviceRemoved;
+        _deviceService.DefaultDeviceChanged += OnDefaultDeviceChanged;
 
         AvailableFilters = new ObservableCollection<VoiceFilterViewModel>(
             VoiceFilterViewModel.GetAvailableFilters());
@@ -220,24 +224,24 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 
     private void OnDeviceChanged(object? sender, AudioDeviceChangedEventArgs e)
     {
-        Debug.WriteLine($"Device changed: {e.DeviceId}");
         Dispatcher.UIThread.Post(async () => await LoadDevicesAsync().ConfigureAwait(false));
     }
 
     private void OnDeviceRemoved(object? sender, AudioDeviceChangedEventArgs e)
     {
-        Debug.WriteLine($"Device removed: {e.DeviceId}");
         Dispatcher.UIThread.Post(async () =>
         {
-            await LoadDevicesAsync().ConfigureAwait(false);
+            // Stay on the UI thread: StatusMessage is bound.
+            await LoadDevicesAsync().ConfigureAwait(true);
 
             if (IsRecording)
             {
-                var isAvailable = await _deviceService.IsDeviceAvailableAsync(SelectedDevice).ConfigureAwait(false);
+                var isAvailable = await _deviceService.IsDeviceAvailableAsync(SelectedDevice).ConfigureAwait(true);
                 if (!isAvailable)
                 {
+                    _logger.RecordingDeviceLost();
                     StatusMessage = "Recording device disconnected!";
-                    await StopRecordingAsync().ConfigureAwait(false);
+                    await StopRecordingAsync().ConfigureAwait(true);
                 }
             }
         });
@@ -245,7 +249,6 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 
     private void OnDefaultDeviceChanged(object? sender, AudioDeviceChangedEventArgs e)
     {
-        Debug.WriteLine($"Default device changed: {e.DeviceId}");
         Dispatcher.UIThread.Post(async () => await LoadDevicesAsync().ConfigureAwait(false));
     }
 
@@ -279,7 +282,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Error loading devices: {ex.Message}");
+            _logger.DeviceLoadFailed(ex);
             await Dispatcher.UIThread.InvokeAsync(() => StatusMessage = "Failed to load audio devices");
         }
     }
@@ -298,12 +301,12 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         catch (AudioDeviceException ex)
         {
             await Dispatcher.UIThread.InvokeAsync(() => StatusMessage = ex.Message);
-            Debug.WriteLine($"Audio device error: {ex.ErrorType} - {ex.Message}");
+            _logger.AudioDeviceError(ex.ErrorType.ToString(), ex);
         }
         catch (Exception ex)
         {
             await Dispatcher.UIThread.InvokeAsync(() => StatusMessage = $"Failed to select microphone: {ex.Message}");
-            Debug.WriteLine($"Init error: {ex}");
+            _logger.DeviceSelectFailed(ex);
         }
 
         return System.Reactive.Unit.Default;
@@ -348,25 +351,29 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         }
         catch (AudioDeviceException ex)
         {
+            _logger.AudioDeviceError(ex.ErrorType.ToString(), ex);
             await HandleRecordingErrorAsync(ex.Message);
         }
         catch (NotSupportedException ex)
         {
+            _logger.RecordingStartFailed(ex);
             await HandleRecordingErrorAsync($"Format not supported: {ex.Message}");
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
+            _logger.RecordingStartFailed(ex);
             await HandleRecordingErrorAsync(
                 "Microphone access denied! Please allow microphone access in Windows Privacy Settings.");
         }
         catch (InvalidOperationException ex)
         {
+            _logger.RecordingStartFailed(ex);
             await HandleRecordingErrorAsync(ex.Message);
         }
         catch (Exception ex)
         {
             await HandleRecordingErrorAsync($"Recording error: {ex.Message}");
-            Debug.WriteLine($"Start error: {ex}");
+            _logger.RecordingStartFailed(ex);
         }
     }
 
@@ -384,7 +391,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Pause error: {ex}");
+            _logger.RecordingOperationFailed("pause", ex);
             await Dispatcher.UIThread.InvokeAsync(() => StatusMessage = $"Failed to pause: {ex.Message}");
         }
     }
@@ -403,7 +410,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Resume error: {ex}");
+            _logger.RecordingOperationFailed("resume", ex);
             await Dispatcher.UIThread.InvokeAsync(() => StatusMessage = $"Failed to resume: {ex.Message}");
         }
     }
@@ -450,7 +457,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Stop error: {ex}");
+            _logger.RecordingOperationFailed("stop", ex);
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -468,23 +475,11 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await Task.Run(() =>
-            {
-                if (!Directory.Exists(folderPath))
-                {
-                    Directory.CreateDirectory(folderPath);
-                }
-
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = folderPath,
-                    UseShellExecute = true,
-                    Verb = "open"
-                });
-            }).ConfigureAwait(false);
+            await Task.Run(() => ShellLauncher.OpenFolder(folderPath)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            _logger.ShellOpenFailed("recordings folder", ex);
             await Dispatcher.UIThread.InvokeAsync(() =>
                 StatusMessage = $"Cannot open folder: {ex.Message}");
         }
@@ -561,6 +556,16 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>Stops the recording, if any, so the output file is finalized (used on window close).</summary>
+    public async Task StopRecordingIfActiveAsync()
+    {
+        if (_recorder.IsRecording)
+        {
+            await StopRecordingAsync().ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>Detaches from the shared services; the services themselves are disposed by the container.</summary>
     public void Dispose()
     {
         _recorder.AudioDataAvailable -= OnAudioDataAvailable;
@@ -568,16 +573,11 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         _recorder.AudioLevelChanged -= OnAudioLevelChanged;
         _recorder.RecordingProgressChanged -= OnRecordingProgressChanged;
 
-        if (_deviceService is AudioDevice audioDevice)
-        {
-            audioDevice.DeviceChanged -= OnDeviceChanged;
-            audioDevice.DeviceRemoved -= OnDeviceRemoved;
-            audioDevice.DefaultDeviceChanged -= OnDefaultDeviceChanged;
-        }
+        _deviceService.DeviceChanged -= OnDeviceChanged;
+        _deviceService.DeviceRemoved -= OnDeviceRemoved;
+        _deviceService.DefaultDeviceChanged -= OnDefaultDeviceChanged;
 
         StopTimerSubscription();
         _disposables.Dispose();
-        _recorder.Dispose();
-        GC.SuppressFinalize(this);
     }
 }
