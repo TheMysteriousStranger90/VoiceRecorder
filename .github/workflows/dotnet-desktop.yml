@@ -144,7 +144,7 @@ jobs:
                   if ("${{ github.ref }}" -match "refs/tags/v(.*)") {
                     $version = $matches[1]
                   } else {
-                    $version = "1.5.0-dev.${{ github.run_number }}"
+                    $version = "1.6.0-dev.${{ github.run_number }}"
                   }
                   echo "version=$version" >> $env:GITHUB_OUTPUT
                   echo "Version: $version"
