@@ -1,68 +1,59 @@
 ﻿using System.Globalization;
-using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
 
 namespace VoiceRecorder.Utils;
 
-internal static partial class AudioFilePathHelper
+internal static class AudioFilePathHelper
 {
-    public static string GenerateAudioFilePath(string deviceName, OutputFormat format = OutputFormat.Wav)
+    private const int MaxDeviceFolderNameLength = 50;
+    private const string UnknownDeviceFolderName = "Unknown";
+
+    /// <summary>
+    /// Builds <c>{recordingsDirectory}\{device}\Recording_{timestamp}.{ext}</c>.
+    /// Pure: does not touch the file system; the caller creates the folder.
+    /// </summary>
+    public static string BuildRecordingPath(
+        string recordingsDirectory,
+        string deviceName,
+        OutputFormat format,
+        DateTimeOffset timestamp)
     {
-        string basePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "AzioVoiceRecorder");
+        ArgumentException.ThrowIfNullOrWhiteSpace(recordingsDirectory);
 
-        string safeDeviceName = SanitizeDeviceName(deviceName);
-        string deviceFolder = Path.Combine(basePath, safeDeviceName);
+        string fileTimestamp = timestamp.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+        string fileName = $"Recording_{fileTimestamp}{GetExtensionForFormat(format)}";
 
-        if (!Directory.Exists(deviceFolder))
-        {
-            Directory.CreateDirectory(deviceFolder);
-        }
-
-        string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
-        string extension = GetExtensionForFormat(format);
-        string fileName = $"Recording_{timestamp}{extension}";
-
-        return Path.Combine(deviceFolder, fileName);
+        return Path.Combine(recordingsDirectory, SanitizeDeviceName(deviceName), fileName);
     }
 
-    public static string GenerateAudioFilePath(string deviceName, AudioSettings settings)
+    private static string GetExtensionForFormat(OutputFormat format) => format switch
     {
-        return GenerateAudioFilePath(deviceName, settings.OutputFormat);
-    }
-
-    private static string GetExtensionForFormat(OutputFormat format)
-    {
-        return format switch
-        {
-            OutputFormat.Wav => ".wav",
-            OutputFormat.Mp3 => ".mp3",
-            OutputFormat.Aac => ".m4a",
-            OutputFormat.Flac => ".flac",
-            _ => ".wav"
-        };
-    }
+        OutputFormat.Wav => ".wav",
+        OutputFormat.Mp3 => ".mp3",
+        OutputFormat.Aac => ".m4a",
+        OutputFormat.Flac => ".flac",
+        _ => ".wav"
+    };
 
     private static string SanitizeDeviceName(string deviceName)
     {
         if (string.IsNullOrWhiteSpace(deviceName))
         {
-            return "Unknown";
+            return UnknownDeviceFolderName;
         }
 
         char[] invalidChars = Path.GetInvalidFileNameChars();
-        string sanitized = new(deviceName
-            .Select(c => invalidChars.Contains(c) ? '_' : c)
-            .ToArray());
+        string sanitized = string.Concat(deviceName.Select(c => invalidChars.Contains(c) ? '_' : c));
 
-        sanitized = sanitized.Trim().TrimEnd('.');
-
-        if (sanitized.Length > 50)
+        if (sanitized.Length > MaxDeviceFolderNameLength)
         {
-            sanitized = sanitized[..50];
+            sanitized = sanitized[..MaxDeviceFolderNameLength];
         }
 
-        return string.IsNullOrWhiteSpace(sanitized) ? "Unknown" : sanitized;
+        // Windows does not allow folder names that end with a space or a dot;
+        // trim after truncation so the cut cannot reintroduce them.
+        sanitized = sanitized.Trim().TrimEnd('.', ' ');
+
+        return string.IsNullOrWhiteSpace(sanitized) ? UnknownDeviceFolderName : sanitized;
     }
 }

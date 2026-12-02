@@ -9,4 +9,7 @@
   <Folder Name="/src/">
     <Project Path="src/VoiceRecorder/VoiceRecorder.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VoiceRecorder.Tests/VoiceRecorder.Tests.csproj" />
+  </Folder>
 </Solution>

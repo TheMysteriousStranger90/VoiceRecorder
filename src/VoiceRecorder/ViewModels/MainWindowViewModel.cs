@@ -59,7 +59,7 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
     public MainWindowViewModel(IThemeService? themeService = null, ISettingsService? settingsService = null)
     {
         _themeService = themeService ?? new ThemeService();
-        _settingsService = settingsService ?? new SettingsService();
+        _settingsService = settingsService ?? new SettingsService(AppPaths.CreateDefault());
 
         var settings = _settingsService.LoadSettings();
         _isLightTheme = settings.Theme == ThemeVariant.Second;

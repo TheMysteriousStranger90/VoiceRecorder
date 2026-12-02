@@ -4,10 +4,8 @@ using VoiceRecorder.Models;
 
 namespace VoiceRecorder.Services;
 
-internal sealed class SettingsService : ISettingsService
+internal sealed class SettingsService(AppPaths paths) : ISettingsService
 {
-    private readonly string _settingsPath;
-
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true
@@ -20,27 +18,13 @@ internal sealed class SettingsService : ISettingsService
         AllowTrailingCommas = true
     };
 
-    public SettingsService()
-    {
-        string appDataFolder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "AzioVoiceRecorder");
-
-        if (!Directory.Exists(appDataFolder))
-        {
-            Directory.CreateDirectory(appDataFolder);
-        }
-
-        _settingsPath = Path.Combine(appDataFolder, "settings.json");
-    }
-
     public AudioSettings LoadSettings()
     {
         try
         {
-            if (File.Exists(_settingsPath))
+            if (File.Exists(paths.SettingsFilePath))
             {
-                string json = File.ReadAllText(_settingsPath);
+                string json = File.ReadAllText(paths.SettingsFilePath);
                 var settings = JsonSerializer.Deserialize<AudioSettings>(json, DeserializerOptions);
 
                 if (settings != null && settings.IsValid())
@@ -67,8 +51,9 @@ internal sealed class SettingsService : ISettingsService
         {
             if (settings.IsValid())
             {
+                Directory.CreateDirectory(paths.SettingsDirectory);
                 string json = JsonSerializer.Serialize(settings, SerializerOptions);
-                File.WriteAllText(_settingsPath, json);
+                File.WriteAllText(paths.SettingsFilePath, json);
             }
         }
         catch (Exception ex)

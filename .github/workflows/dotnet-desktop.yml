@@ -88,19 +88,17 @@ jobs:
                   dotnet build ${{ env.SOLUTION_NAME }} `
                     --configuration ${{ matrix.configuration }} `
                     --no-restore `
-                    /p:ContinuousIntegrationBuild=true `
-                    /p:AssemblyName=AzioVoiceRecorder
+                    /p:ContinuousIntegrationBuild=true
 
+            # xUnit v3 runs on Microsoft Testing Platform (see "test.runner" in global.json)
             - name: Run Unit Tests
               if: matrix.configuration == 'Release'
               run: |
-                  dotnet test ${{ env.SOLUTION_NAME }} `
+                  dotnet test --solution ${{ env.SOLUTION_NAME }} `
                     --configuration ${{ matrix.configuration }} `
                     --no-build `
-                    --verbosity normal `
-                    --logger "trx;LogFileName=test-results.trx" `
+                    --report-xunit-trx `
                     --results-directory ./TestResults
-              continue-on-error: true
 
             - name: Upload Test Results
               if: always() && matrix.configuration == 'Release'

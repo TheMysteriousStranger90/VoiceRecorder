@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
 using VoiceRecorder.Interfaces;
+using VoiceRecorder.Models;
 using VoiceRecorder.Services;
 using VoiceRecorder.ViewModels;
 using VoiceRecorder.Views;
@@ -13,6 +14,9 @@ internal static class ServiceCollectionExtensions
         services.AddTransient<IAudioDevice, AudioDevice>();
         services.AddTransient<IAudioRecorder, AudioRecorder>();
         services.AddTransient<IAudioPlayer, AudioPlayer>();
+
+        services.AddSingleton(AppPaths.CreateDefault());
+        services.AddSingleton(TimeProvider.System);
 
         services.AddSingleton<IThemeService, ThemeService>();
         services.AddSingleton<ISettingsService, SettingsService>();

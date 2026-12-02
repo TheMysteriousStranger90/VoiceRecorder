@@ -19,5 +19,8 @@
 
         <!-- Audio Processing -->
         <PackageVersion Include="CSCore" Version="1.2.1.2" />
+
+        <!-- Testing -->
+        <PackageVersion Include="xunit.v3" Version="4.0.3" />
     </ItemGroup>
 </Project>

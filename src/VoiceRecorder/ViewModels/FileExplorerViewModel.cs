@@ -15,6 +15,7 @@ namespace VoiceRecorder.ViewModels;
 internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
 {
     private readonly IAudioPlayer _player;
+    private readonly AppPaths _appPaths;
     private string _currentPlayingFile = string.Empty;
     private bool _isPlaying;
     private bool _isActuallyPlaying;
@@ -122,8 +123,9 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
         StatusChanged?.Invoke(this, new StatusChangedEventArgs(message));
     }
 
-    public FileExplorerViewModel(IAudioPlayer? player = null)
+    public FileExplorerViewModel(IAudioPlayer? player = null, AppPaths? appPaths = null)
     {
+        _appPaths = appPaths ?? AppPaths.CreateDefault();
         _player = player ?? new AudioPlayer();
         _player.PlaybackStatusChanged += OnPlaybackStatusChanged;
         _player.PlaybackProgressChanged += OnPlaybackProgressChanged;
@@ -187,9 +189,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
             Folders.Clear();
         });
 
-        string basePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "AzioVoiceRecorder");
+        string basePath = _appPaths.RecordingsDirectory;
 
         if (!Directory.Exists(basePath))
         {

@@ -99,7 +99,7 @@ internal sealed class SettingsViewModel : ViewModelBase
 
     public SettingsViewModel(ISettingsService? settingsService = null, IThemeService? themeService = null)
     {
-        _settingsService = settingsService ?? new SettingsService();
+        _settingsService = settingsService ?? new SettingsService(AppPaths.CreateDefault());
         _themeService = themeService ?? new ThemeService();
 
         AvailableSampleRates =

@@ -11,6 +11,7 @@ using VoiceRecorder.Interfaces;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
+using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.Services;
 
@@ -664,7 +665,11 @@ internal sealed class AudioRecorder : IAudioRecorder
 
         try
         {
-            float[] samples = ConvertBytesToFloatSamples(buffer, bytesRead, _processedSource.WaveFormat);
+            var format = _processedSource.WaveFormat;
+            float[] samples = AudioSampleConverter.ToFloatSamples(
+                buffer.AsSpan(0, bytesRead),
+                format.BitsPerSample,
+                IsIeeeFloat(format));
 
             if (samples.Length > 0)
             {
@@ -715,62 +720,13 @@ internal sealed class AudioRecorder : IAudioRecorder
             AverageLevel));
     }
 
-    private static float[] ConvertBytesToFloatSamples(byte[] buffer, int count, WaveFormat format)
+    private static bool IsIeeeFloat(WaveFormat format) => format.WaveFormatTag switch
     {
-        int bytesPerSample = format.BitsPerSample / 8;
-
-        if (bytesPerSample == 0)
-            return [];
-
-        int sampleCount = count / bytesPerSample;
-
-        if (sampleCount == 0)
-            return [];
-
-        float[] samples = new float[sampleCount];
-
-        for (int i = 0; i < sampleCount; i++)
-        {
-            int byteIndex = i * bytesPerSample;
-
-            switch (format.BitsPerSample)
-            {
-                case 8 when byteIndex < count:
-                    samples[i] = (buffer[byteIndex] - 128) / 128f;
-                    break;
-
-                case 16 when byteIndex + 1 < count:
-                    short sample16 = (short)(buffer[byteIndex] | (buffer[byteIndex + 1] << 8));
-                    samples[i] = sample16 / 32768f;
-                    break;
-
-                case 24 when byteIndex + 2 < count:
-                    int sample24 = buffer[byteIndex]
-                                   | (buffer[byteIndex + 1] << 8)
-                                   | (buffer[byteIndex + 2] << 16);
-                    if ((sample24 & 0x800000) != 0)
-                        sample24 |= unchecked((int)0xFF000000);
-                    samples[i] = sample24 / 8388608f;
-                    break;
-
-                case 32 when (format.WaveFormatTag == AudioEncoding.IeeeFloat ||
-                              format.WaveFormatTag == AudioEncoding.Extensible) && byteIndex + 3 < count:
-                    samples[i] = BitConverter.ToSingle(buffer, byteIndex);
-                    break;
-
-                case 32 when byteIndex + 3 < count:
-                    int sample32 = BitConverter.ToInt32(buffer, byteIndex);
-                    samples[i] = sample32 / 2147483648f;
-                    break;
-
-                default:
-                    samples[i] = 0f;
-                    break;
-            }
-        }
-
-        return samples;
-    }
+        AudioEncoding.IeeeFloat => true,
+        AudioEncoding.Extensible => format is not WaveFormatExtensible extensible
+                                    || extensible.SubFormat == AudioSubTypes.IeeeFloat,
+        _ => false
+    };
 
     public async Task StopRecordingAsync(CancellationToken cancellationToken = default)
     {

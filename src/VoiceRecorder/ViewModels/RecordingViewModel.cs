@@ -21,6 +21,8 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
     private readonly ISettingsService _settingsService;
     private readonly IAudioRecorder _recorder;
     private readonly IAudioDevice _deviceService;
+    private readonly AppPaths _appPaths;
+    private readonly TimeProvider _timeProvider;
     private readonly CompositeDisposable _disposables = new();
     private IDisposable? _timerSubscription;
     private string _timerText = "00:00:00";
@@ -144,11 +146,15 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
     public RecordingViewModel(
         IAudioRecorder? recorder = null,
         IAudioDevice? deviceService = null,
-        ISettingsService? settingsService = null)
+        ISettingsService? settingsService = null,
+        AppPaths? appPaths = null,
+        TimeProvider? timeProvider = null)
     {
+        _appPaths = appPaths ?? AppPaths.CreateDefault();
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _recorder = recorder ?? new AudioRecorder();
         _deviceService = deviceService ?? new AudioDevice();
-        _settingsService = settingsService ?? new SettingsService();
+        _settingsService = settingsService ?? new SettingsService(_appPaths);
 
         _recorder.AudioDataAvailable += OnAudioDataAvailable;
         _recorder.RecordingStarted += OnRecordingStarted;
@@ -309,7 +315,11 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         {
             var settings = _settingsService.LoadSettings();
 
-            string filePath = AudioFilePathHelper.GenerateAudioFilePath(SelectedDevice, settings);
+            string filePath = AudioFilePathHelper.BuildRecordingPath(
+                _appPaths.RecordingsDirectory,
+                SelectedDevice,
+                settings.OutputFormat,
+                _timeProvider.GetLocalNow());
 
             string? directory = Path.GetDirectoryName(filePath);
             if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
@@ -454,9 +464,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 
     private async Task OpenFolderAsync()
     {
-        string folderPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "AzioVoiceRecorder");
+        string folderPath = _appPaths.RecordingsDirectory;
 
         try
         {

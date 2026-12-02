@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- Shared language/analysis settings live in ../../Directory.Build.props -->
+    <PropertyGroup>
+        <!-- xUnit v3 test projects are executables (Microsoft Testing Platform) -->
+        <OutputType>Exe</OutputType>
+        <IsPackable>false</IsPackable>
+        <RootNamespace>VoiceRecorder.Tests</RootNamespace>
+
+        <!-- The app under test is a self-contained win-x64 exe -->
+        <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+        <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+
+        <!--
+            NU1701: CSCore (referenced by the app) only ships .NET Framework assets.
+            CA1707: test names use the MethodName_Scenario_ExpectedResult convention.
+            CA1515: xUnit discovers public test classes.
+        -->
+        <NoWarn>$(NoWarn);NU1701;CA1707;CA1515</NoWarn>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="xunit.v3"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\VoiceRecorder\VoiceRecorder.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit"/>
+    </ItemGroup>
+</Project>
