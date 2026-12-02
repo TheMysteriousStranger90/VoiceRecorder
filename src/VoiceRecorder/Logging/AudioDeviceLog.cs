@@ -36,9 +36,6 @@ internal static partial class AudioDeviceLog
     [LoggerMessage(EventId = 2009, Level = LogLevel.Debug, Message = "Mix format unavailable, using defaults")]
     public static partial void MixFormatUnavailable(this ILogger logger, Exception exception);
 
-    [LoggerMessage(EventId = 2010, Level = LogLevel.Warning, Message = "Requested capture device is not among {Count} active device(s)")]
-    public static partial void DeviceNotFound(this ILogger logger, int count);
-
     [LoggerMessage(EventId = 2011, Level = LogLevel.Debug, Message = "Requested capture device: {DeviceName}")]
     public static partial void DeviceRequested(this ILogger logger, string deviceName);
 

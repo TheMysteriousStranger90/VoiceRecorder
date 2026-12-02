@@ -21,8 +21,11 @@ internal static partial class ViewModelLog
     [LoggerMessage(EventId = 7005, Level = LogLevel.Error, Message = "Failed to {Operation} recording")]
     public static partial void RecordingOperationFailed(this ILogger logger, string operation, Exception exception);
 
-    [LoggerMessage(EventId = 7006, Level = LogLevel.Warning, Message = "Recording device disconnected during recording")]
-    public static partial void RecordingDeviceLost(this ILogger logger);
+    [LoggerMessage(EventId = 7006, Level = LogLevel.Warning, Message = "Capture failed: {Reason} (recording saved: {RecordingSaved})")]
+    public static partial void CaptureFailed(this ILogger logger, string reason, bool recordingSaved);
+
+    [LoggerMessage(EventId = 7007, Level = LogLevel.Information, Message = "No capture devices available")]
+    public static partial void NoCaptureDevices(this ILogger logger);
 
     // Files page
     [LoggerMessage(EventId = 7020, Level = LogLevel.Information, Message = "Loaded {Count} recording(s)")]

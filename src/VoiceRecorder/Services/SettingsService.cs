@@ -49,19 +49,27 @@ internal sealed class SettingsService(AppPaths paths, ILogger<SettingsService> l
         return new AudioSettings();
     }
 
-    public void SaveSettings(AudioSettings settings)
+    public event EventHandler? SettingsSaved;
+
+    public bool SaveSettings(AudioSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(settings);
+
         if (!settings.IsValid())
         {
             logger.SettingsRejected();
-            return;
+            return false;
         }
 
+        string tempPath = paths.SettingsFilePath + ".tmp";
         try
         {
             Directory.CreateDirectory(paths.SettingsDirectory);
             string json = JsonSerializer.Serialize(settings, SerializerOptions);
-            File.WriteAllText(paths.SettingsFilePath, json);
+
+            // Write next to the target and swap, so a crash mid-write never leaves a truncated settings.json.
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, paths.SettingsFilePath, overwrite: true);
 
             logger.SettingsSaved(
                 settings.SampleRate,
@@ -73,6 +81,23 @@ internal sealed class SettingsService(AppPaths paths, ILogger<SettingsService> l
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.SettingsSaveFailed(ex);
+            TryDelete(tempPath);
+            return false;
+        }
+
+        SettingsSaved?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: a stale .tmp file is overwritten by the next save.
         }
     }
 }

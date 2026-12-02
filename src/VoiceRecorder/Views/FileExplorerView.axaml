@@ -9,10 +9,6 @@
              x:Class="VoiceRecorder.Views.FileExplorerView"
              x:DataType="vm:FileExplorerViewModel">
 
-    <Design.DataContext>
-        <vm:FileExplorerViewModel />
-    </Design.DataContext>
-
     <UserControl.Resources>
         <conv:PlayPauseIconConverter x:Key="PlayPauseIconConverter"/>
         <conv:PlayingFileConverter x:Key="PlayingFileConverter"/>

@@ -1,5 +1,8 @@
 ﻿using System.Collections.ObjectModel;
 using System.Reactive;
+using System.Reactive.Disposables;
+using System.Reactive.Linq;
+using System.Reactive.Subjects;
 using System.Windows.Input;
 using Avalonia.Threading;
 using CSCore;
@@ -14,25 +17,36 @@ using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.ViewModels;
 
-internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
+/// <summary>
+/// Files page. Page-scoped: created when the page is shown and disposed (together with its
+/// <see cref="IAudioPlayer"/>) when the user leaves it.
+/// </summary>
+internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, IDisposable
 {
+    private static readonly HashSet<string> SupportedExtensions =
+        new([".wav", ".mp3", ".m4a", ".aac", ".flac"], StringComparer.OrdinalIgnoreCase);
+
+    private static readonly TimeSpan SeekThrottle = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan SkipStep = TimeSpan.FromSeconds(10);
+
     private readonly IAudioPlayer _player;
     private readonly AppPaths _appPaths;
     private readonly ILogger<FileExplorerViewModel> _logger;
+    private readonly CompositeDisposable _disposables = [];
+    private readonly Subject<double> _seekRequests = new();
+
+    private CancellationTokenSource? _loadCts;
+    private string? _currentPlayingPath;
     private string _currentPlayingFile = string.Empty;
     private bool _isPlaying;
     private bool _isActuallyPlaying;
     private string _playbackStatus = string.Empty;
     private float _volume = 1.0f;
-    private bool _disposed;
-    private CancellationTokenSource? _loadCancellationTokenSource;
-    private CancellationTokenSource? _playbackCts;
     private TimeSpan _currentPosition;
     private TimeSpan _totalDuration;
     private double _playbackProgress;
     private bool _isSeeking;
-
-    private static readonly string[] SupportedExtensions = ["*.wav", "*.mp3", "*.m4a", "*.aac", "*.flac"];
+    private bool _disposed;
 
     public bool IsPlaying
     {
@@ -46,6 +60,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
         private set => this.RaiseAndSetIfChanged(ref _isActuallyPlaying, value);
     }
 
+    /// <summary>File name of the current track (used for display and highlighting).</summary>
     public string CurrentPlayingFile
     {
         get => _currentPlayingFile;
@@ -80,34 +95,28 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
         private set => this.RaiseAndSetIfChanged(ref _totalDuration, value);
     }
 
+    /// <summary>
+    /// Bound two-way to the position slider. User changes are throttled into a single seek,
+    /// and progress updates are ignored until that seek has completed.
+    /// </summary>
     public double PlaybackProgress
     {
         get => _playbackProgress;
         set
         {
-            if (!_isSeeking && Math.Abs(_playbackProgress - value) > 0.001)
+            if (Math.Abs(_playbackProgress - value) < 0.001)
             {
-                _isSeeking = true;
-                this.RaiseAndSetIfChanged(ref _playbackProgress, value);
-                var newPosition = TimeSpan.FromSeconds(TotalDuration.TotalSeconds * value);
-                Task.Run(async () =>
-                {
-                    try
-                    {
-                        await _player.SeekAsync(newPosition).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        _isSeeking = false;
-                    }
-                });
+                return;
             }
+
+            this.RaiseAndSetIfChanged(ref _playbackProgress, value);
+            _isSeeking = true;
+            _seekRequests.OnNext(value);
         }
     }
 
     public string CurrentPositionText => $"{CurrentPosition:mm\\:ss} / {TotalDuration:mm\\:ss}";
 
-    private ObservableCollection<string> Folders { get; } = [];
     public ObservableCollection<AudioFileItem> Files { get; } = [];
 
     public ReactiveCommand<AudioFileItem, Unit> OpenFileCommand { get; }
@@ -121,252 +130,164 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
 
     public event EventHandler<StatusChangedEventArgs>? StatusChanged;
 
-    private void UpdateStatus(string message)
-    {
-        StatusChanged?.Invoke(this, new StatusChangedEventArgs(message));
-    }
-
     public FileExplorerViewModel(IAudioPlayer player, AppPaths appPaths, ILogger<FileExplorerViewModel> logger)
     {
-        _appPaths = appPaths;
         _player = player;
+        _appPaths = appPaths;
         _logger = logger;
+
         _player.PlaybackStatusChanged += OnPlaybackStatusChanged;
         _player.PlaybackProgressChanged += OnPlaybackProgressChanged;
 
         OpenFileCommand = ReactiveCommand.CreateFromTask<AudioFileItem>(OpenFileAsync);
         PlayFileCommand = ReactiveCommand.CreateFromTask<AudioFileItem>(PlayFileAsync);
         DeleteFileCommand = ReactiveCommand.CreateFromTask<AudioFileItem>(DeleteFileAsync);
-        RefreshFilesCommand = ReactiveCommand.CreateFromTask(LoadFoldersAndFilesAsync);
+        RefreshFilesCommand = ReactiveCommand.CreateFromTask(LoadFilesAsync);
         PlayPauseCommand = ReactiveCommand.CreateFromTask(PlayPauseAsync);
         StopCommand = ReactiveCommand.CreateFromTask(StopAsync);
-        SkipForwardCommand = ReactiveCommand.CreateFromTask(SkipForwardAsync);
-        SkipBackwardCommand = ReactiveCommand.CreateFromTask(SkipBackwardAsync);
+        SkipForwardCommand = ReactiveCommand.CreateFromTask(() => SkipAsync(SkipStep));
+        SkipBackwardCommand = ReactiveCommand.CreateFromTask(() => SkipAsync(-SkipStep));
 
-        Task.Run(async () => await LoadFoldersAndFilesAsync().ConfigureAwait(false));
+        _seekRequests
+            .Throttle(SeekThrottle, RxApp.TaskpoolScheduler)
+            .ObserveOn(RxApp.MainThreadScheduler)
+            .Select(progress => Observable.FromAsync(() => SeekToProgressAsync(progress), RxApp.MainThreadScheduler))
+            .Concat()
+            .Subscribe()
+            .DisposeWith(_disposables);
     }
 
-    private async Task SkipForwardAsync()
+    public void OnActivated()
     {
-        var newPosition = CurrentPosition + TimeSpan.FromSeconds(10);
-        if (newPosition > TotalDuration)
-            newPosition = TotalDuration;
-        await _player.SeekAsync(newPosition).ConfigureAwait(false);
+        RefreshFilesCommand.Execute().Subscribe().DisposeWith(_disposables);
     }
 
-    private async Task SkipBackwardAsync()
+    private void UpdateStatus(string message)
     {
-        var newPosition = CurrentPosition - TimeSpan.FromSeconds(10);
-        if (newPosition < TimeSpan.Zero)
-            newPosition = TimeSpan.Zero;
-        await _player.SeekAsync(newPosition).ConfigureAwait(false);
+        StatusChanged?.Invoke(this, new StatusChangedEventArgs(message));
     }
 
-    private void OnPlaybackProgressChanged(object? sender, PlaybackProgressEventArgs e)
+    private async Task LoadFilesAsync()
     {
-        if (!_isSeeking)
+        if (_loadCts != null)
         {
-            Dispatcher.UIThread.Post(() =>
-            {
-                CurrentPosition = e.Position;
-                TotalDuration = e.Duration;
-                _playbackProgress = e.Progress;
-                this.RaisePropertyChanged(nameof(PlaybackProgress));
-                this.RaisePropertyChanged(nameof(CurrentPositionText));
-            });
+            await _loadCts.CancelAsync().ConfigureAwait(true);
+            _loadCts.Dispose();
         }
-    }
 
-    public async Task LoadFoldersAndFilesAsync()
-    {
-        _loadCancellationTokenSource?.CancelAsync();
-        _loadCancellationTokenSource?.Dispose();
-        _loadCancellationTokenSource = new CancellationTokenSource();
-
-        var cancellationToken = _loadCancellationTokenSource.Token;
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
 
         UpdateStatus("Loading files...");
 
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            Files.Clear();
-            Folders.Clear();
-        });
-
-        string basePath = _appPaths.RecordingsDirectory;
-
-        if (!Directory.Exists(basePath))
-        {
-            try
-            {
-                Directory.CreateDirectory(basePath);
-                UpdateStatus("Created VoiceRecorder directory.");
-            }
-            catch (Exception ex)
-            {
-                UpdateStatus($"Error creating directory: {ex.Message}");
-                _logger.RecordingsFolderCreateFailed(ex);
-            }
-
-            return;
-        }
-
         try
         {
-            var (directories, loadedFiles) = await Task.Run(() =>
+            string basePath = _appPaths.RecordingsDirectory;
+            var files = await Task.Run(() => ScanRecordings(basePath, cts.Token), cts.Token).ConfigureAwait(true);
+
+            Files.Clear();
+            foreach (var file in files)
             {
-                try
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                        return (new List<string>(), new List<AudioFileItem>());
+                Files.Add(file);
+            }
 
-                    var dirs = Directory.GetDirectories(basePath, "*", SearchOption.AllDirectories)
-                        .Select(d => Path.GetRelativePath(basePath, d))
-                        .ToList();
-
-                    if (cancellationToken.IsCancellationRequested)
-                        return (dirs, new List<AudioFileItem>());
-
-                    var files = new List<AudioFileItem>();
-
-                    foreach (var extension in SupportedExtensions)
-                    {
-                        if (cancellationToken.IsCancellationRequested)
-                            break;
-
-                        try
-                        {
-                            var audioFiles = Directory.GetFiles(basePath, extension, SearchOption.AllDirectories);
-
-                            foreach (var file in audioFiles)
-                            {
-                                if (cancellationToken.IsCancellationRequested)
-                                    break;
-
-                                try
-                                {
-                                    files.Add(new AudioFileItem(file, basePath, ReadDuration(file)));
-                                }
-                                catch (Exception ex)
-                                {
-                                    _logger.FileSkipped(ex);
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.FilesLoadFailed(ex);
-                        }
-                    }
-
-                    return (dirs, files.OrderByDescending(f => f.DateCreated).ToList());
-                }
-                catch (Exception ex)
-                {
-                    _logger.FilesLoadFailed(ex);
-                    return (new List<string>(), new List<AudioFileItem>());
-                }
-            }, cancellationToken).ConfigureAwait(false);
-
-            if (cancellationToken.IsCancellationRequested)
-                return;
-
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                foreach (var directory in directories)
-                {
-                    Folders.Add(directory);
-                }
-
-                foreach (var fileItem in loadedFiles)
-                {
-                    Files.Add(fileItem);
-                }
-
-                UpdateStatus(Files.Count != 0 ? $"{Files.Count} file(s) loaded." : "No audio files found.");
-                _logger.FilesLoaded(Files.Count);
-            });
+            UpdateStatus(Files.Count != 0 ? $"{Files.Count} file(s) loaded." : "No audio files found.");
+            _logger.FilesLoaded(Files.Count);
         }
         catch (OperationCanceledException)
         {
-            UpdateStatus("Loading cancelled.");
+            // A newer refresh replaced this one.
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            UpdateStatus($"Error loading files: {ex.Message}");
             _logger.FilesLoadFailed(ex);
+            UpdateStatus($"Error loading files: {ex.Message}");
+        }
+    }
+
+    /// <summary>Background thread: one pass over the recordings folder, newest first.</summary>
+    private List<AudioFileItem> ScanRecordings(string basePath, CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(basePath))
+        {
+            Directory.CreateDirectory(basePath);
+            return [];
+        }
+
+        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+        var files = new List<AudioFileItem>();
+
+        foreach (var path in Directory.EnumerateFiles(basePath, "*", options))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!SupportedExtensions.Contains(Path.GetExtension(path)))
+            {
+                continue;
+            }
+
+            try
+            {
+                files.Add(new AudioFileItem(path, basePath, ReadDuration(path)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.FileSkipped(ex);
+            }
+        }
+
+        return [.. files.OrderByDescending(f => f.DateCreated)];
+    }
+
+    /// <summary>Reads the duration from the file header; unknown formats show as 00:00.</summary>
+    private TimeSpan ReadDuration(string filePath)
+    {
+        try
+        {
+            using var waveSource = CodecFactory.Instance.GetCodec(filePath);
+            return waveSource.GetLength();
+        }
+        catch (Exception ex) when (ex is NotSupportedException or IOException or UnauthorizedAccessException
+                                       or ArgumentException or InvalidOperationException)
+        {
+            _logger.DurationUnavailable(filePath, ex);
+            return TimeSpan.Zero;
         }
     }
 
     private async Task DeleteFileAsync(AudioFileItem? fileItem)
     {
-        if (fileItem == null) return;
+        if (fileItem == null)
+        {
+            return;
+        }
 
         try
         {
-            if (IsPlaying && CurrentPlayingFile == fileItem.Name)
+            if (string.Equals(_currentPlayingPath, fileItem.FullPath, StringComparison.OrdinalIgnoreCase))
             {
-                await StopAsync().ConfigureAwait(false);
+                await _player.StopFileAsync().ConfigureAwait(true);
             }
 
-            await Task.Run(() =>
-            {
-                if (!File.Exists(fileItem.FullPath))
-                {
-                    return false;
-                }
+            await Task.Run(() => File.Delete(fileItem.FullPath)).ConfigureAwait(true);
 
-                File.Delete(fileItem.FullPath);
-                return true;
-            }).ConfigureAwait(false);
-
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                Files.Remove(fileItem);
-                UpdateStatus($"File '{fileItem.Name}' deleted.");
-            });
-
+            Files.Remove(fileItem);
+            UpdateStatus($"File '{fileItem.Name}' deleted.");
             _logger.FileDeleted();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            UpdateStatus($"Error deleting file '{fileItem.Name}': {ex.Message}");
             _logger.FileDeleteFailed(ex);
+            UpdateStatus($"Error deleting file '{fileItem.Name}': {ex.Message}");
         }
-    }
-
-    private async Task PlayPauseAsync()
-    {
-        if (IsPlaying)
-        {
-            if (IsActuallyPlaying)
-            {
-                await _player.PausePlaybackAsync(_playbackCts?.Token ?? default).ConfigureAwait(false);
-            }
-            else
-            {
-                await _player.ResumePlaybackAsync(_playbackCts?.Token ?? default).ConfigureAwait(false);
-            }
-        }
-        else if (!string.IsNullOrEmpty(CurrentPlayingFile))
-        {
-            var fileToPlay = Files.FirstOrDefault(f => f.Name == CurrentPlayingFile);
-            if (fileToPlay != null)
-            {
-                await PlayFileAsync(fileToPlay).ConfigureAwait(false);
-            }
-        }
-    }
-
-    private async Task StopAsync()
-    {
-        _playbackCts?.CancelAsync();
-        await _player.StopFileAsync().ConfigureAwait(false);
     }
 
     private async Task OpenFileAsync(AudioFileItem? fileItem)
     {
-        if (fileItem == null) return;
+        if (fileItem == null)
+        {
+            return;
+        }
 
         if (!File.Exists(fileItem.FullPath))
         {
@@ -376,22 +297,132 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await Task.Run(() => ShellLauncher.Open(fileItem.FullPath))
-                .ConfigureAwait(false);
+            await Task.Run(() => ShellLauncher.Open(fileItem.FullPath)).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
-            UpdateStatus($"Error opening file: {ex.Message}");
             _logger.ShellOpenFailed("recording", ex);
+            UpdateStatus($"Error opening file: {ex.Message}");
         }
+    }
+
+    private async Task PlayFileAsync(AudioFileItem? fileItem)
+    {
+        if (fileItem == null)
+        {
+            return;
+        }
+
+        if (!File.Exists(fileItem.FullPath))
+        {
+            UpdateStatus($"File not found: {fileItem.Name}");
+            return;
+        }
+
+        try
+        {
+            bool isCurrent = string.Equals(_currentPlayingPath, fileItem.FullPath, StringComparison.OrdinalIgnoreCase);
+
+            switch (isCurrent ? _player.CurrentPlaybackState : PlaybackState.Stopped)
+            {
+                case PlaybackState.Playing:
+                    await _player.PausePlaybackAsync().ConfigureAwait(true);
+                    break;
+                case PlaybackState.Paused:
+                    await _player.ResumePlaybackAsync().ConfigureAwait(true);
+                    break;
+                default:
+                    _currentPlayingPath = fileItem.FullPath;
+                    await _player.PlayFileAsync(fileItem.FullPath).ConfigureAwait(true);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.PlaybackStartFailed(ex);
+            UpdateStatus($"Playback error: {ex.Message}");
+        }
+    }
+
+    private async Task PlayPauseAsync()
+    {
+        switch (_player.CurrentPlaybackState)
+        {
+            case PlaybackState.Playing:
+                await _player.PausePlaybackAsync().ConfigureAwait(true);
+                break;
+            case PlaybackState.Paused:
+                await _player.ResumePlaybackAsync().ConfigureAwait(true);
+                break;
+            default:
+                var fileToPlay = Files.FirstOrDefault(f =>
+                    string.Equals(f.FullPath, _currentPlayingPath, StringComparison.OrdinalIgnoreCase));
+                if (fileToPlay != null)
+                {
+                    await PlayFileAsync(fileToPlay).ConfigureAwait(true);
+                }
+
+                break;
+        }
+    }
+
+    private Task StopAsync() => _player.StopFileAsync();
+
+    private Task SkipAsync(TimeSpan delta)
+    {
+        var target = CurrentPosition + delta;
+        if (target < TimeSpan.Zero)
+        {
+            target = TimeSpan.Zero;
+        }
+        else if (target > TotalDuration)
+        {
+            target = TotalDuration;
+        }
+
+        return _player.SeekAsync(target);
+    }
+
+    private async Task SeekToProgressAsync(double progress)
+    {
+        try
+        {
+            await _player.SeekAsync(TimeSpan.FromSeconds(TotalDuration.TotalSeconds * progress)).ConfigureAwait(true);
+        }
+        finally
+        {
+            _isSeeking = false;
+        }
+    }
+
+    private void OnPlaybackProgressChanged(object? sender, PlaybackProgressEventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isSeeking || _disposed)
+            {
+                return;
+            }
+
+            CurrentPosition = e.Position;
+            TotalDuration = e.Duration;
+            _playbackProgress = e.Progress;
+            this.RaisePropertyChanged(nameof(PlaybackProgress));
+            this.RaisePropertyChanged(nameof(CurrentPositionText));
+        });
     }
 
     private void OnPlaybackStatusChanged(object? sender, PlaybackStatusEventArgs e)
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             CurrentPlayingFile = e.FileName;
-            IsPlaying = e.State == PlaybackState.Playing || e.State == PlaybackState.Paused;
+            IsPlaying = e.State is PlaybackState.Playing or PlaybackState.Paused;
             IsActuallyPlaying = e.State == PlaybackState.Playing;
 
             switch (e.State)
@@ -412,122 +443,39 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IDisposable
                     _playbackProgress = 0;
                     this.RaisePropertyChanged(nameof(PlaybackProgress));
                     this.RaisePropertyChanged(nameof(CurrentPositionText));
-                    if (string.IsNullOrEmpty(e.FileName))
-                    {
-                        CurrentPlayingFile = string.Empty;
-                    }
-
                     break;
             }
 
             if (!string.IsNullOrEmpty(e.ErrorMessage))
             {
+                _logger.PlaybackError(e.ErrorMessage);
                 PlaybackStatus = $"Error: {e.ErrorMessage}";
                 UpdateStatus($"Error: {e.ErrorMessage}");
-                _logger.PlaybackError(e.ErrorMessage);
                 IsPlaying = false;
                 IsActuallyPlaying = false;
+                _currentPlayingPath = null;
             }
         });
     }
 
-    public async Task StopPlaybackAsync()
+    /// <summary>Detaches from the player; the player itself is disposed with the page scope.</summary>
+    public void Dispose()
     {
-        if (_player.CurrentPlaybackState == PlaybackState.Playing ||
-            _player.CurrentPlaybackState == PlaybackState.Paused)
+        if (_disposed)
         {
-            await _player.StopFileAsync().ConfigureAwait(false);
-        }
-    }
-
-    private async Task PlayFileAsync(AudioFileItem? fileItem)
-    {
-        if (fileItem == null) return;
-
-        if (!File.Exists(fileItem.FullPath))
-        {
-            UpdateStatus($"File not found: {fileItem.Name}");
             return;
         }
 
-        _playbackCts?.CancelAsync();
-        _playbackCts?.Dispose();
-        _playbackCts = new CancellationTokenSource();
+        _disposed = true;
 
-        string requestedFileName = fileItem.Name;
+        _player.PlaybackStatusChanged -= OnPlaybackStatusChanged;
+        _player.PlaybackProgressChanged -= OnPlaybackProgressChanged;
 
-        try
-        {
-            if (CurrentPlayingFile == requestedFileName &&
-                (_player.CurrentPlaybackState == PlaybackState.Playing ||
-                 _player.CurrentPlaybackState == PlaybackState.Paused))
-            {
-                if (_player.CurrentPlaybackState == PlaybackState.Playing)
-                {
-                    await _player.PausePlaybackAsync(_playbackCts.Token).ConfigureAwait(false);
-                }
-                else
-                {
-                    await _player.ResumePlaybackAsync(_playbackCts.Token).ConfigureAwait(false);
-                }
-            }
-            else
-            {
-                await _player.PlayFileAsync(fileItem.FullPath, _playbackCts.Token).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            UpdateStatus("Playback cancelled.");
-        }
-        catch (Exception ex)
-        {
-            UpdateStatus($"Playback error: {ex.Message}");
-            _logger.PlaybackStartFailed(ex);
-        }
-    }
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        _loadCts = null;
 
-    /// <summary>Reads the duration from the file header; unknown formats show as 00:00.</summary>
-    private TimeSpan ReadDuration(string filePath)
-    {
-        try
-        {
-            using var waveSource = CodecFactory.Instance.GetCodec(filePath);
-            return waveSource.GetLength();
-        }
-        catch (Exception ex) when (ex is NotSupportedException or IOException or UnauthorizedAccessException
-                                       or ArgumentException or InvalidOperationException)
-        {
-            _logger.DurationUnavailable(filePath, ex);
-            return TimeSpan.Zero;
-        }
-    }
-
-    private void Dispose(bool disposing)
-    {
-        if (!_disposed)
-        {
-            if (disposing)
-            {
-                _loadCancellationTokenSource?.Cancel();
-                _loadCancellationTokenSource?.Dispose();
-                _loadCancellationTokenSource = null;
-
-                _playbackCts?.Cancel();
-                _playbackCts?.Dispose();
-                _playbackCts = null;
-
-                _player.PlaybackStatusChanged -= OnPlaybackStatusChanged;
-                _player.PlaybackProgressChanged -= OnPlaybackProgressChanged;
-            }
-
-            _disposed = true;
-        }
-    }
-
-    public void Dispose()
-    {
-        Dispose(true);
-        GC.SuppressFinalize(this);
+        _disposables.Dispose();
+        _seekRequests.Dispose();
     }
 }

@@ -83,6 +83,29 @@ public sealed class AudioFilePathHelperTests
         Assert.Equal(new string('a', 48), GetDeviceFolder(path));
     }
 
+    [Fact]
+    public void MakeUnique_WhenPathIsFree_ReturnsItUnchanged()
+    {
+        // Act
+        var path = AudioFilePathHelper.MakeUnique(@"C:\Recordings\Mic\Recording.wav", _ => false);
+
+        // Assert
+        Assert.Equal(@"C:\Recordings\Mic\Recording.wav", path);
+    }
+
+    [Fact]
+    public void MakeUnique_WhenPathAndFirstSuffixTaken_ReturnsNextFreeSuffix()
+    {
+        // Arrange
+        HashSet<string> taken = [@"C:\Recordings\Mic\Recording.wav", @"C:\Recordings\Mic\Recording_2.wav"];
+
+        // Act
+        var path = AudioFilePathHelper.MakeUnique(@"C:\Recordings\Mic\Recording.wav", taken.Contains);
+
+        // Assert
+        Assert.Equal(@"C:\Recordings\Mic\Recording_3.wav", path);
+    }
+
     private static string GetDeviceFolder(string path) =>
         Path.GetFileName(Path.GetDirectoryName(path))!;
 }

@@ -71,6 +71,23 @@ public sealed class AudioSettingsTests
     }
 
     [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(3000, true)]
+    [InlineData(3001, false)]
+    public void IsValid_ForPreRollBoundaries_ReturnsExpected(int preRollMilliseconds, bool expected)
+    {
+        // Arrange
+        var settings = new AudioSettings { PreRollMilliseconds = preRollMilliseconds };
+
+        // Act
+        var isValid = settings.IsValid();
+
+        // Assert
+        Assert.Equal(expected, isValid);
+    }
+
+    [Theory]
     [InlineData(63, false)]
     [InlineData(64, true)]
     [InlineData(320, true)]

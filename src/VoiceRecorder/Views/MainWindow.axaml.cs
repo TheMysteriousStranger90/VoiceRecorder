@@ -33,9 +33,21 @@ public partial class MainWindow : Window
         _logger = logger;
         DataContext = viewModel;
 
+        Opened += OnWindowOpened;
         Closing += OnWindowClosing;
         _themeService.ThemeChanged += OnThemeChanged;
         ApplyTheme(_themeService.CurrentTheme);
+    }
+
+    // View lifecycle → view model: the microphone is armed once the window is on screen.
+    private void OnWindowOpened(object? sender, EventArgs e)
+    {
+        Opened -= OnWindowOpened;
+
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.InitializeCommand.Execute(null);
+        }
     }
 
     private void OnThemeChanged(object? sender, ThemeChangedEventArgs e)

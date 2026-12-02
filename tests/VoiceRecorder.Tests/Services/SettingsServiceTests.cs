@@ -68,6 +68,58 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void SaveSettings_WithValidSettings_ReturnsTrueRaisesEventAndLeavesNoTempFile()
+    {
+        // Arrange
+        int raised = 0;
+        _service.SettingsSaved += (_, _) => raised++;
+
+        // Act
+        var saved = _service.SaveSettings(new AudioSettings { KeepMicrophoneArmed = false, PreRollMilliseconds = 500 });
+
+        // Assert
+        Assert.True(saved);
+        Assert.Equal(1, raised);
+        Assert.False(File.Exists(_paths.SettingsFilePath + ".tmp"));
+
+        var loaded = _service.LoadSettings();
+        Assert.False(loaded.KeepMicrophoneArmed);
+        Assert.Equal(500, loaded.PreRollMilliseconds);
+    }
+
+    [Fact]
+    public void SaveSettings_WithInvalidSettings_ReturnsFalseAndKeepsPreviousFile()
+    {
+        // Arrange
+        _service.SaveSettings(new AudioSettings { SampleRate = 48000 });
+        int raised = 0;
+        _service.SettingsSaved += (_, _) => raised++;
+
+        // Act
+        var saved = _service.SaveSettings(new AudioSettings { SampleRate = 5 });
+
+        // Assert
+        Assert.False(saved);
+        Assert.Equal(0, raised);
+        Assert.Equal(48000, _service.LoadSettings().SampleRate);
+    }
+
+    [Fact]
+    public void LoadSettings_FromFileWithoutNewFields_UsesDefaultsForThem()
+    {
+        // Arrange: a settings.json written by version 1.5
+        WriteSettingsFile("{ \"SampleRate\": 48000, \"BitsPerSample\": 16, \"Channels\": 2 }");
+
+        // Act
+        var settings = _service.LoadSettings();
+
+        // Assert
+        Assert.Equal(48000, settings.SampleRate);
+        Assert.True(settings.KeepMicrophoneArmed);
+        Assert.Equal(1000, settings.PreRollMilliseconds);
+    }
+
+    [Fact]
     public void LoadSettings_WithCorruptedJson_ReturnsDefaults()
     {
         // Arrange

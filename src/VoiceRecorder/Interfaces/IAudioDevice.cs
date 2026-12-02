@@ -1,19 +1,19 @@
-﻿using System.Diagnostics.CodeAnalysis;
-using CSCore.CoreAudioAPI;
+﻿using CSCore.CoreAudioAPI;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Events;
 
 namespace VoiceRecorder.Interfaces;
 
-[SuppressMessage("Design", "CA1515:Consider making public types internal",
-    Justification = "Interfaces used across assemblies")]
-public interface IAudioDevice : IDisposable
+/// <summary>Capture device enumeration and change notifications. Devices are identified by their Core Audio ID.</summary>
+internal interface IAudioDevice : IDisposable
 {
-    Task<IReadOnlyList<string>> GetAvailableDevicesAsync(CancellationToken cancellationToken = default);
+    /// <summary>Active capture devices with their mix format; the default device is flagged.</summary>
     Task<IReadOnlyList<AudioDeviceInfo>> GetAvailableDevicesWithInfoAsync(CancellationToken cancellationToken = default);
-    Task<string?> GetDefaultDeviceNameAsync(CancellationToken cancellationToken = default);
-    Task<MMDevice> SelectDeviceAsync(string deviceName, CancellationToken cancellationToken = default);
-    Task<bool> IsDeviceAvailableAsync(string deviceName, CancellationToken cancellationToken = default);
+
+    /// <summary>Opens the active device with <paramref name="deviceId"/>. The caller owns (and disposes) the result.</summary>
+    Task<MMDevice> SelectDeviceAsync(string deviceId, CancellationToken cancellationToken = default);
+
+    Task<bool> IsDeviceAvailableAsync(string deviceId, CancellationToken cancellationToken = default);
 
     event EventHandler<AudioDeviceChangedEventArgs>? DeviceChanged;
     event EventHandler<AudioDeviceChangedEventArgs>? DeviceRemoved;

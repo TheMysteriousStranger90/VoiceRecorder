@@ -9,10 +9,6 @@
              x:Class="VoiceRecorder.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
 
-    <Design.DataContext>
-        <vm:SettingsViewModel />
-    </Design.DataContext>
-
     <ScrollViewer>
         <StackPanel Margin="20" Spacing="20" MaxWidth="600">
 
@@ -95,6 +91,35 @@
                                   SelectedItem="{Binding Channels}"
                                   HorizontalAlignment="Stretch"
                                   ToolTip.Tip="Number of audio channels (1=Mono, 2=Stereo)" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Recording Settings -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Recording"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding KeepMicrophoneArmed}"
+                                      ToolTip.Tip="Keeps the microphone open so recording starts instantly. Recommended for Bluetooth headsets, which otherwise lose the first seconds while switching to hands-free mode. While it is on, Windows shows the microphone as in use and a Bluetooth headset stays in hands-free (lower quality) playback mode." />
+                        <TextBlock Text="Keep microphone ready (instant start)"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="5" IsEnabled="{Binding KeepMicrophoneArmed}">
+                        <TextBlock Text="Pre-roll (ms of audio kept from before Start)"
+                                   Foreground="LightGray" />
+                        <ComboBox ItemsSource="{Binding AvailablePreRollMilliseconds}"
+                                  SelectedItem="{Binding PreRollMilliseconds}"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTip.Tip="Audio captured just before you press Start is added to the beginning of the recording" />
                     </StackPanel>
                 </StackPanel>
             </Border>

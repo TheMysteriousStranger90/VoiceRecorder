@@ -10,11 +10,13 @@ public interface IAudioPlayer : IDisposable
 {
     float Volume { get; set; }
     PlaybackState CurrentPlaybackState { get; }
-    TimeSpan Position { get; set; }
+    TimeSpan Position { get; }
     TimeSpan Duration { get; }
-    IReadOnlyList<int> EqualizerFrequencies { get; }
 
+    /// <summary>Raised on a background thread.</summary>
     event EventHandler<PlaybackStatusEventArgs>? PlaybackStatusChanged;
+
+    /// <summary>Raised on a background thread about ten times per second while playing.</summary>
     event EventHandler<PlaybackProgressEventArgs>? PlaybackProgressChanged;
 
     Task PlayFileAsync(string filePath, CancellationToken cancellationToken = default);
@@ -22,9 +24,4 @@ public interface IAudioPlayer : IDisposable
     Task ResumePlaybackAsync(CancellationToken cancellationToken = default);
     Task StopFileAsync(CancellationToken cancellationToken = default);
     Task SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
-    Task SetPlaybackSpeedAsync(float speed, CancellationToken cancellationToken = default);
-
-    void SetEqualizerBand(int bandIndex, float gainDb);
-    float GetEqualizerBand(int bandIndex);
-    void ResetEqualizer();
 }

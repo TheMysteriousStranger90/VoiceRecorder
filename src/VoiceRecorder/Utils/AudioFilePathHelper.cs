@@ -26,6 +26,33 @@ internal static class AudioFilePathHelper
         return Path.Combine(recordingsDirectory, SanitizeDeviceName(deviceName), fileName);
     }
 
+    /// <summary>
+    /// Returns <paramref name="path"/>, or <c>name_2.ext</c>, <c>name_3.ext</c>, ... when it is taken,
+    /// so two recordings started within the same second never overwrite each other.
+    /// </summary>
+    public static string MakeUnique(string path, Func<string, bool> exists)
+    {
+        ArgumentNullException.ThrowIfNull(exists);
+
+        if (!exists(path))
+        {
+            return path;
+        }
+
+        string directory = Path.GetDirectoryName(path) ?? string.Empty;
+        string name = Path.GetFileNameWithoutExtension(path);
+        string extension = Path.GetExtension(path);
+
+        for (int suffix = 2; ; suffix++)
+        {
+            string candidate = Path.Combine(directory, $"{name}_{suffix.ToString(CultureInfo.InvariantCulture)}{extension}");
+            if (!exists(candidate))
+            {
+                return candidate;
+            }
+        }
+    }
+
     private static string GetExtensionForFormat(OutputFormat format) => format switch
     {
         OutputFormat.Wav => ".wav",

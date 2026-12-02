@@ -1,44 +1,40 @@
-﻿using Microsoft.Extensions.Logging;
+﻿using CSCore;
+using Microsoft.Extensions.Logging;
+using VoiceRecorder.Models.Enums;
 
 namespace VoiceRecorder.Logging;
 
-/// <summary>Log events of <see cref="Services.AudioRecorder"/> (event ids 3000-3099).</summary>
+/// <summary>Log events of <see cref="Services.AudioRecorder"/> and <see cref="Services.RecordingSession"/> (event ids 3000-3099).</summary>
 internal static partial class AudioRecorderLog
 {
     [LoggerMessage(EventId = 3001, Level = LogLevel.Debug, Message = "Capture device set: {DeviceName}")]
     public static partial void DeviceSet(this ILogger logger, string deviceName);
 
     [LoggerMessage(EventId = 3002, Level = LogLevel.Information,
-        Message = "Capture initialized: {SampleRate} Hz, {BitsPerSample} bit, {Channels} ch, {Encoding}")]
-    public static partial void CaptureInitialized(
-        this ILogger logger, int sampleRate, int bitsPerSample, int channels, CSCore.AudioEncoding encoding);
+        Message = "Microphone armed: {SampleRate} Hz, {BitsPerSample} bit, {Channels} ch, {Encoding}, pre-roll {PreRollMs} ms")]
+    public static partial void CaptureArmed(
+        this ILogger logger, int sampleRate, int bitsPerSample, int channels, AudioEncoding encoding, int preRollMs);
 
     [LoggerMessage(EventId = 3003, Level = LogLevel.Information,
-        Message = "Recording started: {SampleRate} Hz, {BitsPerSample} bit, {Channels} ch, format {OutputFormat}, filter {Filter}")]
+        Message = "Recording started: {SampleRate} Hz, {BitsPerSample} bit, {Channels} ch, format {OutputFormat}, filter {Filter}, pre-roll {PreRollBytes} bytes")]
     public static partial void RecordingStarted(
-        this ILogger logger, int sampleRate, int bitsPerSample, int channels, Models.Enums.OutputFormat outputFormat, string filter);
+        this ILogger logger, int sampleRate, int bitsPerSample, int channels, OutputFormat outputFormat, string filter, int preRollBytes);
 
     [LoggerMessage(EventId = 3004, Level = LogLevel.Debug, Message = "Recording file: {FilePath}")]
     public static partial void RecordingFile(this ILogger logger, string filePath);
 
     [LoggerMessage(EventId = 3005, Level = LogLevel.Warning,
-        Message = "No capture data after {WaitedMs} ms, recording starts anyway")]
-    public static partial void CaptureReadyTimeout(this ILogger logger, int waitedMs);
+        Message = "No capture data within {TimeoutMs} ms of opening the microphone, recording starts anyway")]
+    public static partial void CaptureReadyTimeout(this ILogger logger, int timeoutMs);
 
-    [LoggerMessage(EventId = 3006, Level = LogLevel.Information, Message = "First capture data after {WaitedMs} ms")]
-    public static partial void CaptureReady(this ILogger logger, int waitedMs);
+    [LoggerMessage(EventId = 3006, Level = LogLevel.Information, Message = "Microphone released")]
+    public static partial void CaptureDisarmed(this ILogger logger);
 
-    [LoggerMessage(EventId = 3007, Level = LogLevel.Debug, Message = "Flushed {Bytes} bytes from the pre-roll buffer")]
-    public static partial void PreRollFlushed(this ILogger logger, int bytes);
+    [LoggerMessage(EventId = 3007, Level = LogLevel.Warning, Message = "Capture device stopped unexpectedly")]
+    public static partial void CaptureLost(this ILogger logger, Exception? exception);
 
-    [LoggerMessage(EventId = 3008, Level = LogLevel.Error, Message = "Failed to flush the pre-roll buffer")]
-    public static partial void PreRollFlushFailed(this ILogger logger, Exception exception);
-
-    [LoggerMessage(EventId = 3009, Level = LogLevel.Debug, Message = "Filter chain primed with {Reads} buffer reads")]
-    public static partial void FilterChainPrimed(this ILogger logger, int reads);
-
-    [LoggerMessage(EventId = 3010, Level = LogLevel.Warning, Message = "Failed to prime the filter chain")]
-    public static partial void FilterChainPrimeFailed(this ILogger logger, Exception exception);
+    [LoggerMessage(EventId = 3008, Level = LogLevel.Error, Message = "Writing the recording failed, recording stopped")]
+    public static partial void RecordingWriteFailed(this ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 3011, Level = LogLevel.Information,
         Message = "{Encoder} encoder created: {SampleRate} Hz, {Channels} ch, {BitsPerSample} bit")]
@@ -77,9 +73,6 @@ internal static partial class AudioRecorderLog
     [LoggerMessage(EventId = 3020, Level = LogLevel.Error, Message = "Failed to process captured audio")]
     public static partial void CaptureDataProcessingFailed(this ILogger logger, Exception exception);
 
-    [LoggerMessage(EventId = 3021, Level = LogLevel.Error, Message = "Failed to compute audio levels")]
-    public static partial void AudioLevelProcessingFailed(this ILogger logger, Exception exception);
-
     [LoggerMessage(EventId = 3022, Level = LogLevel.Warning, Message = "Failed to stop audio capture")]
     public static partial void CaptureStopFailed(this ILogger logger, Exception exception);
 
@@ -97,9 +90,12 @@ internal static partial class AudioRecorderLog
     public static partial void WriterDisposeFailed(this ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 3027, Level = LogLevel.Error,
-        Message = "Core Audio error 0x{ErrorCode:X8} while starting capture")]
+        Message = "Core Audio error 0x{ErrorCode:X8} while opening the microphone")]
     public static partial void CoreAudioError(this ILogger logger, int errorCode, Exception exception);
 
     [LoggerMessage(EventId = 3028, Level = LogLevel.Error, Message = "Failed to start recording")]
     public static partial void StartFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 3029, Level = LogLevel.Error, Message = "Failed to re-arm after the capture device stopped")]
+    public static partial void DisarmAfterFailureFailed(this ILogger logger, Exception exception);
 }

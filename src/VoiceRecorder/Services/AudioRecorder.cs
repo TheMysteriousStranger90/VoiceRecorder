@@ -1,8 +1,5 @@
-﻿using System.Diagnostics;
-using CSCore;
-using CSCore.Codecs.WAV;
+﻿using CSCore;
 using CSCore.CoreAudioAPI;
-using CSCore.MediaFoundation;
 using CSCore.SoundIn;
 using CSCore.Streams;
 using Microsoft.Extensions.Logging;
@@ -17,100 +14,100 @@ using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.Services;
 
+/// <summary>
+/// WASAPI capture with an "armed" mode: the microphone is opened when it is selected and stays open,
+/// a <see cref="CaptureRouter"/> keeps a short pre-roll while idle, and a <see cref="RecordingSession"/>
+/// is attached on Start and detached on Stop without touching the device. Bluetooth headsets therefore
+/// switch to their hands-free profile once, up front, instead of swallowing the start of every recording.
+/// </summary>
 internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecorder
 {
+    private const int CaptureLatencyMs = 50;
+    private const int FirstDataTimeoutMs = 3000;
+
+    // Public operations (SetDevice/Start/Stop/Pause/Resume) are serialized by _operationLock.
+    // _captureLock guards the fields shared with the capture thread; it is never held while
+    // stopping the capture, because WasapiCapture.Stop joins the capture thread.
+    private readonly SemaphoreSlim _operationLock = new(1, 1);
+    private readonly Lock _captureLock = new();
+
+    private MMDevice? _device;
+    private CaptureOptions _options = new(KeepArmed: true, PreRollMilliseconds: 1000);
     private WasapiCapture? _capture;
-    private IDisposable? _writerDisposable;
-    private SoundInSource? _soundInSource;
-    private IWaveSource? _processedSource;
-    private MMDevice? _currentDevice;
-
-    private readonly SemaphoreSlim _recordingLock = new(1, 1);
-    private readonly Lock _writerLock = new();
-    private readonly Lock _stateLock = new();
-    private bool _disposed;
-    private volatile bool _isWriting;
-    private volatile bool _isInitialized;
-    private byte[]? _readBuffer;
-    private long _bytesWritten;
-    private readonly Stopwatch _recordingStopwatch = new();
-    private readonly ManualResetEventSlim _captureReadyEvent = new(false);
-
+    private SoundInSource? _soundIn;
+    private CaptureRouter? _router;
+    private RecordingSession? _session;
+    private TaskCompletionSource? _firstData;
+    private byte[] _readBuffer = [];
     private float _peakLevel;
     private float _averageLevel;
-    private readonly Lock _levelLock = new();
+    private bool _disposed;
 
-    private const int PreRollBufferMs = 500;
-    private byte[]? _preRollBuffer;
-    private int _preRollBytesWritten;
-    private volatile bool _isPreRolling;
-
-    public IWaveSource? CaptureSource => _soundInSource;
-    public bool IsRecording { get; private set; }
-
-    public float PeakLevel
+    public bool IsArmed
     {
         get
         {
-            lock (_levelLock) return _peakLevel;
+            lock (_captureLock) return _capture is not null;
         }
     }
 
-    public float AverageLevel
+    public bool IsRecording
     {
         get
         {
-            lock (_levelLock) return _averageLevel;
+            lock (_captureLock) return _session is not null;
         }
     }
 
-    public TimeSpan RecordingDuration => _recordingStopwatch.Elapsed;
-    public long BytesRecorded => Interlocked.Read(ref _bytesWritten);
+    public bool IsPaused
+    {
+        get
+        {
+            lock (_captureLock) return _router?.IsPaused ?? false;
+        }
+    }
+
+    public TimeSpan RecordingDuration => Volatile.Read(ref _session)?.Duration ?? TimeSpan.Zero;
+
+    public long BytesRecorded => Volatile.Read(ref _session)?.BytesWritten ?? 0;
 
     public event EventHandler? RecordingStarted;
     public event EventHandler<AudioDataEventArgs>? AudioDataAvailable;
     public event EventHandler<AudioLevelEventArgs>? AudioLevelChanged;
     public event EventHandler<RecordingProgressEventArgs>? RecordingProgressChanged;
+    public event EventHandler<CaptureFailedEventArgs>? CaptureFailed;
 
-    public async Task SetDeviceAsync(MMDevice device)
+    public async Task SetDeviceAsync(MMDevice device, CaptureOptions options, CancellationToken cancellationToken = default)
     {
-        await _recordingLock.WaitAsync().ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(options);
+
+        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             if (IsRecording)
             {
+                device.Dispose();
                 throw new InvalidOperationException("Cannot change device while recording.");
             }
 
-            _currentDevice = device;
+            DisarmCore();
 
-            if (device.DeviceState != DeviceState.Active)
-            {
-                var errorType = device.DeviceState switch
-                {
-                    DeviceState.Disabled => AudioDeviceErrorType.DeviceDisabled,
-                    DeviceState.NotPresent => AudioDeviceErrorType.DeviceNotFound,
-                    DeviceState.UnPlugged => AudioDeviceErrorType.DeviceNotFound,
-                    _ => AudioDeviceErrorType.Unknown
-                };
-
-                var userMessage = device.DeviceState switch
-                {
-                    DeviceState.Disabled =>
-                        $"Microphone '{device.FriendlyName}' is disabled. Please enable it in Windows Sound Settings.",
-                    DeviceState.NotPresent => $"Microphone '{device.FriendlyName}' is not connected.",
-                    DeviceState.UnPlugged => $"Microphone '{device.FriendlyName}' is unplugged.",
-                    _ => $"Microphone '{device.FriendlyName}' is not available (State: {device.DeviceState})."
-                };
-
-                throw new AudioDeviceException(errorType, userMessage);
-            }
-
+            _device?.Dispose();
+            _device = device;
+            _options = options;
             logger.DeviceSet(device.FriendlyName);
+
+            if (options.KeepArmed)
+            {
+                ArmCore();
+            }
         }
         finally
         {
-            _recordingLock.Release();
+            _operationLock.Release();
         }
     }
 
@@ -120,564 +117,523 @@ internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecor
         AudioSettings? settings = null,
         CancellationToken cancellationToken = default)
     {
-        await _recordingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool armedForThisRecording = false;
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             if (IsRecording)
             {
                 throw new InvalidOperationException("Recording is already in progress.");
             }
 
-            if (_currentDevice == null)
+            if (_device == null)
             {
-                throw new InvalidOperationException("Device not set. Call SetDeviceAsync first.");
+                throw new InvalidOperationException("No microphone selected.");
             }
 
-            CleanupRecordingResources();
-            ResetMetrics();
-
-            _captureReadyEvent.Reset();
-            _isInitialized = false;
-            _isPreRolling = true;
-
-            _capture = new WasapiCapture(false, AudioClientShareMode.Shared, 50)
+            if (!IsArmed)
             {
-                Device = _currentDevice
-            };
-            _capture.Initialize();
-
-            var captureFormat = _capture.WaveFormat;
-            logger.CaptureInitialized(
-                captureFormat.SampleRate,
-                captureFormat.BitsPerSample,
-                captureFormat.Channels,
-                captureFormat.WaveFormatTag);
-
-            _soundInSource = new SoundInSource(_capture) { FillWithZeros = false };
-
-            OutputFormat outputFormat = GetOutputFormatFromPath(outputFilePath);
-
-            _processedSource = BuildProcessingChain(_soundInSource, filter, settings, outputFormat);
-
-            int bufferSize = CalculateOptimalBufferSize(_processedSource.WaveFormat);
-            _readBuffer = new byte[bufferSize];
-
-            int preRollBufferSize = (_processedSource.WaveFormat.BytesPerSecond * PreRollBufferMs) / 1000;
-            _preRollBuffer = new byte[preRollBufferSize];
-            _preRollBytesWritten = 0;
-
-            _writerDisposable = CreateWriter(outputFilePath, _processedSource.WaveFormat, outputFormat) as IDisposable;
-
-            if (filter != null)
-            {
-                PrimeFilterChain(_processedSource, bufferSize);
+                // Not kept armed (setting off, or re-arming after a device failure):
+                // open the device now and wait until it actually delivers audio.
+                ArmCore();
+                armedForThisRecording = true;
+                await WaitForFirstDataAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            _soundInSource.DataAvailable += OnDataAvailable;
-
-            lock (_stateLock)
+            WaveFormat captureFormat;
+            lock (_captureLock)
             {
-                _isWriting = true;
-                IsRecording = true;
-                _bytesWritten = 0;
+                captureFormat = _soundIn?.WaveFormat
+                                ?? throw new AudioDeviceException(AudioDeviceErrorType.DeviceNotFound,
+                                    "The microphone stopped before recording could start.");
             }
 
-            _capture.Start();
+            var outputFormat = GetOutputFormatFromPath(outputFilePath);
 
-            await WaitForCaptureReadyAsync(cancellationToken).ConfigureAwait(false);
+            // Building the chain and opening the file happens outside the capture lock,
+            // so the capture thread keeps filling the pre-roll meanwhile.
+            RecordingSession? session = RecordingSession.Create(
+                outputFilePath, captureFormat, filter, settings, outputFormat, logger);
 
-            _recordingStopwatch.Restart();
+            int preRollBytes;
+            WaveFormat format;
+            try
+            {
+                lock (_captureLock)
+                {
+                    if (_router is null)
+                    {
+                        throw new AudioDeviceException(AudioDeviceErrorType.DeviceNotFound,
+                            "The microphone stopped before recording could start.");
+                    }
 
-            var outputWaveFormat = _processedSource.WaveFormat;
-            logger.RecordingStarted(
-                outputWaveFormat.SampleRate,
-                outputWaveFormat.BitsPerSample,
-                outputWaveFormat.Channels,
-                outputFormat,
-                filter?.Name ?? "none");
+                    preRollBytes = _router.Attach(session);
+                    Volatile.Write(ref _session, session);
+                }
+
+                format = session.OutputWaveFormat;
+
+                // Ownership moved to the router; it is finished by Stop, Disarm or a capture failure.
+                session = null;
+            }
+            finally
+            {
+                session?.Dispose();
+            }
+
+            logger.RecordingStarted(format.SampleRate, format.BitsPerSample, format.Channels, outputFormat,
+                filter?.Name ?? "none", preRollBytes);
             logger.RecordingFile(outputFilePath);
 
             RecordingStarted?.Invoke(this, EventArgs.Empty);
         }
-        catch (Exception ex) when (ex is AudioDeviceException or AudioRecorderException or InvalidOperationException)
+        catch (Exception ex) when (ex is not (AudioDeviceException or AudioRecorderException
+                                       or InvalidOperationException or NotSupportedException
+                                       or OperationCanceledException or ObjectDisposedException))
         {
-            ResetAfterFailedStart();
+            logger.StartFailed(ex);
+            if (armedForThisRecording)
+            {
+                DisarmCore();
+            }
+
+            throw new AudioRecorderException("Failed to start recording", ex);
+        }
+        catch when (armedForThisRecording && !_options.KeepArmed)
+        {
+            DisarmCore();
             throw;
+        }
+        finally
+        {
+            _operationLock.Release();
+        }
+    }
+
+    public async Task StopRecordingAsync(CancellationToken cancellationToken = default)
+    {
+        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var session = DetachSession();
+            if (session is null)
+            {
+                return;
+            }
+
+            FinishSession(session);
+
+            if (!_options.KeepArmed)
+            {
+                DisarmCore();
+            }
+        }
+        finally
+        {
+            _operationLock.Release();
+        }
+    }
+
+    public async Task PauseRecordingAsync(CancellationToken cancellationToken = default)
+    {
+        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_captureLock)
+            {
+                if (_router is not { IsRecording: true, IsPaused: false })
+                {
+                    return;
+                }
+
+                _router.Pause();
+            }
+
+            logger.RecordingPaused();
+        }
+        finally
+        {
+            _operationLock.Release();
+        }
+    }
+
+    public async Task ResumeRecordingAsync(CancellationToken cancellationToken = default)
+    {
+        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_captureLock)
+            {
+                if (_router is not { IsPaused: true })
+                {
+                    return;
+                }
+
+                _router.Resume();
+            }
+
+            logger.RecordingResumed();
+        }
+        finally
+        {
+            _operationLock.Release();
+        }
+    }
+
+    /// <summary>Opens the current device and starts capturing into the router. Caller holds _operationLock.</summary>
+    private void ArmCore()
+    {
+        var device = _device ?? throw new InvalidOperationException("No microphone selected.");
+
+        WasapiCapture? capture = null;
+        SoundInSource? soundIn = null;
+        try
+        {
+            capture = new WasapiCapture(false, AudioClientShareMode.Shared, CaptureLatencyMs) { Device = device };
+            capture.Initialize();
+
+            var format = capture.WaveFormat;
+            soundIn = new SoundInSource(capture) { FillWithZeros = false };
+
+            int preRollBytes = AlignDown(
+                (int)((long)format.BytesPerSecond * _options.PreRollMilliseconds / 1000),
+                format.BlockAlign);
+            var preRoll = preRollBytes >= format.BlockAlign
+                ? new AudioRingBuffer(preRollBytes, format.BlockAlign)
+                : null;
+
+            lock (_captureLock)
+            {
+                _capture = capture;
+                _soundIn = soundIn;
+                _router = new CaptureRouter(preRoll);
+                _readBuffer = new byte[Math.Max(format.BlockAlign, AlignDown(format.BytesPerSecond / 10, format.BlockAlign))];
+                _firstData = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _peakLevel = 0;
+                _averageLevel = 0;
+            }
+
+            soundIn.DataAvailable += OnDataAvailable;
+            capture.Stopped += OnCaptureStopped;
+            capture.Start();
+
+            logger.CaptureArmed(format.SampleRate, format.BitsPerSample, format.Channels, format.WaveFormatTag,
+                _options.PreRollMilliseconds);
         }
         catch (CoreAudioAPIException ex)
         {
             logger.CoreAudioError(ex.ErrorCode, ex);
-            ResetAfterFailedStart();
+            ReleaseAfterFailedArm(capture, soundIn);
 
-            var (errorType, userMessage) = ClassifyCoreAudioException(ex, _currentDevice?.FriendlyName ?? "Unknown");
-            throw new AudioDeviceException(errorType, userMessage, ex);
+            var (errorType, message) = ClassifyCoreAudioException(ex, device.FriendlyName);
+            throw new AudioDeviceException(errorType, message, ex);
         }
-        catch (Exception ex)
+        catch
         {
-            logger.StartFailed(ex);
-            ResetAfterFailedStart();
-            throw new AudioRecorderException("Failed to start recording", ex);
-        }
-        finally
-        {
-            _recordingLock.Release();
-        }
-    }
-
-    private void ResetAfterFailedStart()
-    {
-        CleanupRecordingResources();
-        IsRecording = false;
-        _isWriting = false;
-    }
-
-    private static OutputFormat GetOutputFormatFromPath(string filePath)
-    {
-        string extension = Path.GetExtension(filePath).ToUpperInvariant();
-        return extension switch
-        {
-            ".MP3" => OutputFormat.Mp3,
-            ".AAC" or ".M4A" => OutputFormat.Aac,
-            ".WAV" => OutputFormat.Wav,
-            _ => OutputFormat.Wav
-        };
-    }
-
-    private async Task WaitForCaptureReadyAsync(CancellationToken cancellationToken)
-    {
-        const int maxWaitMs = 2000;
-        const int checkIntervalMs = 10;
-        int waited = 0;
-
-        while (!_isInitialized && waited < maxWaitMs)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await Task.Delay(checkIntervalMs, cancellationToken).ConfigureAwait(false);
-            waited += checkIntervalMs;
-        }
-
-        if (_isInitialized)
-        {
-            logger.CaptureReady(waited);
-        }
-        else
-        {
-            logger.CaptureReadyTimeout(waited);
-        }
-
-        _isPreRolling = false;
-
-        FlushPreRollBuffer();
-    }
-
-    private void FlushPreRollBuffer()
-    {
-        if (_preRollBuffer == null || _preRollBytesWritten == 0)
-        {
-            return;
-        }
-
-        lock (_writerLock)
-        {
-            if (_isWriting && _writerDisposable != null)
-            {
-                try
-                {
-                    WriteToOutput(_preRollBuffer, 0, _preRollBytesWritten);
-                    Interlocked.Add(ref _bytesWritten, _preRollBytesWritten);
-                    logger.PreRollFlushed(_preRollBytesWritten);
-                }
-                catch (Exception ex)
-                {
-                    logger.PreRollFlushFailed(ex);
-                }
-            }
-        }
-
-        _preRollBytesWritten = 0;
-    }
-
-    private void PrimeFilterChain(IWaveSource processedSource, int bufferSize)
-    {
-        try
-        {
-            byte[] primeBuffer = new byte[bufferSize];
-            int primeSamples = 0;
-            const int maxPrimeSamples = 3;
-
-            while (primeSamples < maxPrimeSamples)
-            {
-                int read = processedSource.Read(primeBuffer, 0, primeBuffer.Length);
-                if (read <= 0)
-                    break;
-                primeSamples++;
-            }
-
-            logger.FilterChainPrimed(primeSamples);
-        }
-        catch (Exception ex)
-        {
-            logger.FilterChainPrimeFailed(ex);
-        }
-    }
-
-    private static int CalculateOptimalBufferSize(WaveFormat format)
-    {
-        int bytesPerSecond = format.BytesPerSecond;
-        int bufferSize = bytesPerSecond / 10;
-
-        int bytesPerSample = format.BitsPerSample / 8 * format.Channels;
-        bufferSize = (bufferSize / bytesPerSample) * bytesPerSample;
-
-        return Math.Clamp(bufferSize, 4096, 65536);
-    }
-
-    private IWriteable CreateWriter(string filePath, WaveFormat format, OutputFormat outputFormat)
-    {
-        try
-        {
-            return outputFormat switch
-            {
-                OutputFormat.Wav => new WaveWriter(filePath, format),
-                OutputFormat.Mp3 => CreateCompressedEncoder(filePath, format, OutputFormat.Mp3),
-                OutputFormat.Aac => CreateCompressedEncoder(filePath, format, OutputFormat.Aac),
-                _ => new WaveWriter(filePath, format)
-            };
-        }
-        catch (Exception ex) when (ex is not NotSupportedException)
-        {
-            throw new AudioRecorderException("Failed to create the output file.", ex);
-        }
-    }
-
-    private MediaFoundationEncoder CreateCompressedEncoder(string filePath, WaveFormat format, OutputFormat outputFormat)
-    {
-        var (audioSubType, encoderName) = outputFormat == OutputFormat.Mp3
-            ? (AudioSubTypes.MpegLayer3, "MP3")
-            : (AudioSubTypes.MPEG_ADTS_AAC, "AAC");
-
-        try
-        {
-            var supportedFormats = MediaFoundationEncoder.GetEncoderMediaTypes(audioSubType);
-
-            if (supportedFormats.Length == 0)
-            {
-                throw new NotSupportedException(
-                    $"{encoderName} encoding is not supported on this system. " +
-                    "Please install Windows Media Feature Pack or use WAV format.");
-            }
-
-            bool isFormatSupported = supportedFormats.Any(f =>
-                f.SampleRate == format.SampleRate &&
-                f.Channels == format.Channels);
-
-            if (!isFormatSupported)
-            {
-                var supportedList = string.Join(", ",
-                    supportedFormats.Select(f => $"{f.SampleRate}Hz/{f.Channels}ch").Distinct());
-
-                throw new NotSupportedException(
-                    $"{encoderName} encoder does not support {format.SampleRate}Hz with {format.Channels} channels. " +
-                    $"Supported combinations: {supportedList}. " +
-                    "This should have been converted automatically - please report this issue.");
-            }
-
-            var encoder = outputFormat == OutputFormat.Mp3
-                ? MediaFoundationEncoder.CreateMP3Encoder(format, filePath, 192000)
-                : MediaFoundationEncoder.CreateAACEncoder(format, filePath, 192000);
-
-            logger.EncoderCreated(encoderName, format.SampleRate, format.Channels, format.BitsPerSample);
-            return encoder;
-        }
-        catch (NotSupportedException)
-        {
+            ReleaseAfterFailedArm(capture, soundIn);
             throw;
         }
-        catch (Exception ex)
+    }
+
+    private void ReleaseAfterFailedArm(WasapiCapture? capture, SoundInSource? soundIn)
+    {
+        lock (_captureLock)
         {
-            logger.EncoderCreationFailed(encoderName, ex);
-            throw new NotSupportedException(
-                $"Failed to create {encoderName} encoder. Your system may not support {encoderName} encoding. " +
-                "Please use WAV format instead.", ex);
+            if (ReferenceEquals(_capture, capture))
+            {
+                _capture = null;
+                _soundIn = null;
+                _router = null;
+                _firstData = null;
+            }
+        }
+
+        if (soundIn != null)
+        {
+            soundIn.DataAvailable -= OnDataAvailable;
+            soundIn.Dispose();
+        }
+
+        if (capture != null)
+        {
+            capture.Stopped -= OnCaptureStopped;
+            capture.Dispose();
         }
     }
 
-    private void WriteToOutput(byte[] buffer, int offset, int count)
+    /// <summary>Stops and releases the capture device (finalizing any recording). Caller holds _operationLock.</summary>
+    private void DisarmCore()
     {
-        if (_writerDisposable is IWriteable writeable)
+        WasapiCapture? capture;
+        SoundInSource? soundIn;
+        RecordingSession? session;
+
+        lock (_captureLock)
         {
-            writeable.Write(buffer, offset, count);
+            capture = _capture;
+            soundIn = _soundIn;
+            session = _router?.Detach() as RecordingSession;
+            Volatile.Write(ref _session, null);
+
+            _capture = null;
+            _soundIn = null;
+            _router = null;
+            _firstData?.TrySetCanceled();
+            _firstData = null;
         }
-    }
 
-    private void ResetMetrics()
-    {
-        _bytesWritten = 0;
-        _recordingStopwatch.Reset();
-        lock (_levelLock)
+        if (soundIn != null)
         {
-            _peakLevel = 0;
-            _averageLevel = 0;
+            soundIn.DataAvailable -= OnDataAvailable;
         }
-    }
 
-    private IWaveSource BuildProcessingChain(
-        SoundInSource source,
-        IAudioFilter? filter,
-        AudioSettings? settings,
-        OutputFormat outputFormat)
-    {
-        IWaveSource processedSource = source;
-
-        if (filter != null)
+        if (capture != null)
         {
+            capture.Stopped -= OnCaptureStopped;
             try
             {
-                var filterCompatibleSource = processedSource
-                    .ToSampleSource()
-                    .ToWaveSource(16)
-                    .ToStereo();
-
-                processedSource = filter.ApplyFilter(filterCompatibleSource);
-                logger.FilterApplied(filter.Name);
+                capture.Stop();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is CoreAudioAPIException or InvalidOperationException or ObjectDisposedException)
             {
-                logger.FilterApplyFailed(filter.Name, ex);
+                logger.CaptureStopFailed(ex);
             }
+
+            capture.Dispose();
         }
 
-        if (settings != null && settings.IsValid())
-        {
-            try
-            {
-                processedSource = processedSource.ChangeSampleRate(settings.SampleRate);
-                processedSource = processedSource.ToSampleSource().ToWaveSource(settings.BitsPerSample);
-                processedSource = settings.Channels == 1
-                    ? processedSource.ToMono()
-                    : processedSource.ToStereo();
+        soundIn?.Dispose();
 
-                logger.SettingsApplied(settings.SampleRate, settings.BitsPerSample, settings.Channels);
-            }
-            catch (Exception ex)
-            {
-                logger.SettingsApplyFailed(ex);
-                throw new AudioRecorderException($"Cannot apply audio settings: {ex.Message}", ex);
-            }
+        if (session != null)
+        {
+            FinishSession(session);
         }
 
-        if (outputFormat == OutputFormat.Mp3 || outputFormat == OutputFormat.Aac)
+        if (capture != null)
         {
-            processedSource = PrepareSourceForCompressedEncoder(processedSource, outputFormat);
-        }
-
-        return processedSource;
-    }
-
-    private IWaveSource PrepareSourceForCompressedEncoder(IWaveSource source, OutputFormat outputFormat)
-    {
-        var audioSubType = outputFormat == OutputFormat.Mp3
-            ? AudioSubTypes.MpegLayer3
-            : AudioSubTypes.MPEG_ADTS_AAC;
-        var encoderName = outputFormat.ToString();
-
-        try
-        {
-            var supportedFormats = MediaFoundationEncoder.GetEncoderMediaTypes(audioSubType);
-
-            if (supportedFormats.Length == 0)
-            {
-                throw new NotSupportedException(
-                    $"{outputFormat} encoding is not supported on this system.");
-            }
-
-            var currentFormat = source.WaveFormat;
-            logger.EncoderSourceFormat(
-                encoderName, currentFormat.SampleRate, currentFormat.Channels, currentFormat.BitsPerSample);
-
-            bool isFormatSupported = supportedFormats.Any(f =>
-                f.SampleRate == currentFormat.SampleRate &&
-                f.Channels == currentFormat.Channels);
-
-            if (isFormatSupported && currentFormat.BitsPerSample == 16)
-            {
-                return source;
-            }
-
-            var targetFormat = supportedFormats
-                .Where(f => f.Channels == currentFormat.Channels)
-                .OrderBy(f => Math.Abs(f.SampleRate - currentFormat.SampleRate))
-                .FirstOrDefault();
-
-            if (targetFormat == null)
-            {
-                targetFormat = supportedFormats
-                    .OrderBy(f => Math.Abs(f.SampleRate - currentFormat.SampleRate))
-                    .First();
-
-                logger.EncoderConversion("channels", currentFormat.Channels, targetFormat.Channels);
-                source = targetFormat.Channels == 1 ? source.ToMono() : source.ToStereo();
-            }
-
-            if (currentFormat.SampleRate != targetFormat.SampleRate)
-            {
-                logger.EncoderConversion("sample rate", currentFormat.SampleRate, targetFormat.SampleRate);
-                source = source.ChangeSampleRate(targetFormat.SampleRate);
-            }
-
-            if (currentFormat.BitsPerSample != 16)
-            {
-                logger.EncoderConversion("bit depth", currentFormat.BitsPerSample, 16);
-                source = source.ToSampleSource().ToWaveSource(16);
-            }
-
-            return source;
-        }
-        catch (Exception ex)
-        {
-            logger.EncoderSourcePreparationFailed(encoderName, ex);
-            throw new AudioRecorderException(
-                $"Failed to prepare audio format for {outputFormat} encoding. " +
-                "Your system may not support this format.", ex);
+            logger.CaptureDisarmed();
         }
     }
 
-    private void OnDataAvailable(object? sender, DataAvailableEventArgs e)
+    private async Task WaitForFirstDataAsync(CancellationToken cancellationToken)
     {
-        bool shouldWrite;
-        lock (_stateLock)
+        Task? firstData;
+        lock (_captureLock)
         {
-            shouldWrite = _isWriting;
+            firstData = _firstData?.Task;
         }
 
-        if (!shouldWrite || _processedSource == null || _readBuffer == null)
+        if (firstData is null)
         {
             return;
         }
 
-        if (!_isInitialized)
-        {
-            _isInitialized = true;
-            _captureReadyEvent.Set();
-        }
-
         try
         {
-            int bytesRead;
+            await firstData.WaitAsync(TimeSpan.FromMilliseconds(FirstDataTimeoutMs), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            logger.CaptureReadyTimeout(FirstDataTimeoutMs);
+        }
+    }
 
-            while (shouldWrite && (bytesRead = _processedSource.Read(_readBuffer, 0, _readBuffer.Length)) > 0)
+    private RecordingSession? DetachSession()
+    {
+        lock (_captureLock)
+        {
+            var session = _router?.Detach() as RecordingSession;
+            Volatile.Write(ref _session, null);
+            return session;
+        }
+    }
+
+    private void FinishSession(RecordingSession session)
+    {
+        var duration = session.Duration;
+        var bytes = session.BytesWritten;
+        session.Dispose();
+        logger.RecordingStopped(duration, bytes);
+    }
+
+    /// <summary>Capture thread: drain the device buffer, route it, and report levels.</summary>
+    private void OnDataAvailable(object? sender, DataAvailableEventArgs e)
+    {
+        float[]? samples = null;
+        AudioLevelEventArgs? levels = null;
+        RecordingProgressEventArgs? progress = null;
+        RecordingSession? failedSession = null;
+        Exception? writeError = null;
+
+        lock (_captureLock)
+        {
+            if (_soundIn is null || _router is null || !ReferenceEquals(sender, _soundIn))
             {
-                lock (_stateLock)
+                return;
+            }
+
+            _firstData?.TrySetResult();
+
+            var format = _soundIn.WaveFormat;
+            bool isFloat = IsIeeeFloat(format);
+
+            try
+            {
+                int read;
+                while ((read = _soundIn.Read(_readBuffer, 0, _readBuffer.Length)) > 0)
                 {
-                    shouldWrite = _isWriting;
-                }
-
-                if (!shouldWrite)
-                    break;
-
-                if (_isPreRolling && _preRollBuffer != null)
-                {
-                    int availableSpace = _preRollBuffer.Length - _preRollBytesWritten;
-                    int bytesToCopy = Math.Min(bytesRead, availableSpace);
-
-                    if (bytesToCopy > 0)
+                    int aligned = read - (read % format.BlockAlign);
+                    if (aligned == 0)
                     {
-                        Buffer.BlockCopy(_readBuffer, 0, _preRollBuffer, _preRollBytesWritten, bytesToCopy);
-                        _preRollBytesWritten += bytesToCopy;
+                        continue;
                     }
-                }
-                else
-                {
-                    lock (_writerLock)
-                    {
-                        if (_isWriting && _writerDisposable != null)
-                        {
-                            WriteToOutput(_readBuffer, 0, bytesRead);
-                            Interlocked.Add(ref _bytesWritten, bytesRead);
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                }
 
-                ProcessAudioData(_readBuffer, bytesRead);
+                    var chunk = _readBuffer.AsSpan(0, aligned);
+                    _router.Route(chunk);
+
+                    samples = AudioSampleConverter.ToFloatSamples(chunk, format.BitsPerSample, isFloat);
+                    UpdateLevels(samples);
+                }
+            }
+            catch (Exception ex) when (ex is not ObjectDisposedException)
+            {
+                writeError = ex;
+                if (_router.IsRecording)
+                {
+                    // Disk full, encoder failure, ...: keep what was recorded and stop cleanly.
+                    failedSession = _router.Detach() as RecordingSession;
+                    Volatile.Write(ref _session, null);
+                }
+            }
+
+            levels = new AudioLevelEventArgs(_peakLevel, _averageLevel);
+            if (_session is { } session)
+            {
+                progress = new RecordingProgressEventArgs(session.Duration, session.BytesWritten, _peakLevel, _averageLevel);
+            }
+        }
+
+        if (writeError != null)
+        {
+            if (failedSession != null)
+            {
+                logger.RecordingWriteFailed(writeError);
+                FinishSession(failedSession);
+                CaptureFailed?.Invoke(this, new CaptureFailedEventArgs(
+                    $"Recording stopped: failed to write the file ({writeError.Message}).", recordingSaved: true));
+            }
+            else
+            {
+                logger.CaptureDataProcessingFailed(writeError);
+            }
+        }
+
+        if (samples is { Length: > 0 })
+        {
+            AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(samples));
+        }
+
+        AudioLevelChanged?.Invoke(this, levels);
+
+        if (progress != null)
+        {
+            RecordingProgressChanged?.Invoke(this, progress);
+        }
+    }
+
+    private void UpdateLevels(float[] samples)
+    {
+        if (samples.Length == 0)
+        {
+            return;
+        }
+
+        float peak = 0f;
+        float sum = 0f;
+        foreach (float sample in samples)
+        {
+            float abs = Math.Abs(sample);
+            peak = Math.Max(peak, abs);
+            sum += abs;
+        }
+
+        _peakLevel = Math.Max(peak, _peakLevel * 0.95f);
+        _averageLevel = (_averageLevel * 0.9f) + (sum / samples.Length * 0.1f);
+    }
+
+    /// <summary>
+    /// The device stopped on its own (unplugged, disabled, exclusive-mode takeover, format change).
+    /// Finalize the recording here; release the device on a worker thread, because disposing the
+    /// capture from its own thread would deadlock.
+    /// </summary>
+    private void OnCaptureStopped(object? sender, RecordingStoppedEventArgs e)
+    {
+        RecordingSession? session;
+        lock (_captureLock)
+        {
+            if (_capture is null || !ReferenceEquals(sender, _capture))
+            {
+                return;
+            }
+
+            session = _router?.Detach() as RecordingSession;
+            Volatile.Write(ref _session, null);
+        }
+
+        logger.CaptureLost(e.Exception);
+
+        if (session != null)
+        {
+            FinishSession(session);
+        }
+
+        _ = Task.Run(DisarmAfterFailureAsync);
+
+        string message = session != null
+            ? "Microphone stopped unexpectedly. The recording has been saved."
+            : "Microphone stopped unexpectedly.";
+        CaptureFailed?.Invoke(this, new CaptureFailedEventArgs(message, recordingSaved: session != null));
+    }
+
+    private async Task DisarmAfterFailureAsync()
+    {
+        try
+        {
+            await _operationLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (!_disposed)
+                {
+                    DisarmCore();
+                }
+            }
+            finally
+            {
+                _operationLock.Release();
             }
         }
         catch (ObjectDisposedException)
         {
-            // Capture is being torn down while a buffer was in flight; nothing to write any more.
+            // The recorder was disposed (app shutdown) while the failure was being handled.
         }
         catch (Exception ex)
         {
-            logger.CaptureDataProcessingFailed(ex);
+            logger.DisarmAfterFailureFailed(ex);
         }
     }
 
-    private void ProcessAudioData(byte[] buffer, int bytesRead)
-    {
-        if (_processedSource == null || bytesRead == 0)
+    private static int AlignDown(int value, int blockAlign) => value - (value % blockAlign);
+
+    private static OutputFormat GetOutputFormatFromPath(string filePath) =>
+        Path.GetExtension(filePath).ToUpperInvariant() switch
         {
-            return;
-        }
-
-        try
-        {
-            var format = _processedSource.WaveFormat;
-            float[] samples = AudioSampleConverter.ToFloatSamples(
-                buffer.AsSpan(0, bytesRead),
-                format.BitsPerSample,
-                IsIeeeFloat(format));
-
-            if (samples.Length > 0)
-            {
-                CalculateAudioLevels(samples);
-                AudioDataAvailable?.Invoke(this, new AudioDataEventArgs(samples));
-                NotifyRecordingProgress();
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.AudioLevelProcessingFailed(ex);
-        }
-    }
-
-    private void CalculateAudioLevels(float[] samples)
-    {
-        if (samples.Length == 0)
-            return;
-
-        float peak = 0f;
-        float sum = 0f;
-
-        for (int i = 0; i < samples.Length; i++)
-        {
-            float abs = Math.Abs(samples[i]);
-            if (abs > peak)
-                peak = abs;
-            sum += abs;
-        }
-
-        float average = sum / samples.Length;
-
-        lock (_levelLock)
-        {
-            _peakLevel = Math.Max(peak, _peakLevel * 0.95f);
-            _averageLevel = (_averageLevel * 0.9f) + (average * 0.1f);
-        }
-
-        AudioLevelChanged?.Invoke(this, new AudioLevelEventArgs(_peakLevel, _averageLevel));
-    }
-
-    private void NotifyRecordingProgress()
-    {
-        RecordingProgressChanged?.Invoke(this, new RecordingProgressEventArgs(
-            RecordingDuration,
-            BytesRecorded,
-            PeakLevel,
-            AverageLevel));
-    }
+            ".MP3" => OutputFormat.Mp3,
+            ".AAC" or ".M4A" => OutputFormat.Aac,
+            _ => OutputFormat.Wav
+        };
 
     private static bool IsIeeeFloat(WaveFormat format) => format.WaveFormatTag switch
     {
@@ -687,181 +643,34 @@ internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecor
         _ => false
     };
 
-    public async Task StopRecordingAsync(CancellationToken cancellationToken = default)
-    {
-        await _recordingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (!IsRecording)
-                return;
-
-            lock (_stateLock)
-            {
-                _isWriting = false;
-                IsRecording = false;
-            }
-
-            _recordingStopwatch.Stop();
-
-            StopCapture();
-
-            await Task.Delay(50, CancellationToken.None).ConfigureAwait(false);
-
-            DisposeWriter();
-            CleanupRecordingResources();
-
-            logger.RecordingStopped(RecordingDuration, BytesRecorded);
-        }
-        finally
-        {
-            _recordingLock.Release();
-        }
-    }
-
-    public async Task PauseRecordingAsync(CancellationToken cancellationToken = default)
-    {
-        await _recordingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (!IsRecording || !_isWriting)
-                return;
-
-            lock (_stateLock)
-            {
-                _isWriting = false;
-            }
-
-            _recordingStopwatch.Stop();
-            logger.RecordingPaused();
-        }
-        finally
-        {
-            _recordingLock.Release();
-        }
-    }
-
-    public async Task ResumeRecordingAsync(CancellationToken cancellationToken = default)
-    {
-        await _recordingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (!IsRecording || _isWriting)
-                return;
-
-            lock (_stateLock)
-            {
-                _isWriting = true;
-            }
-
-            _recordingStopwatch.Start();
-            logger.RecordingResumed();
-        }
-        finally
-        {
-            _recordingLock.Release();
-        }
-    }
-
-    private void StopCapture()
-    {
-        if (_capture == null)
-        {
-            return;
-        }
-
-        try
-        {
-            _capture.Stop();
-        }
-        catch (Exception ex)
-        {
-            logger.CaptureStopFailed(ex);
-        }
-    }
-
-    private void DisposeWriter()
-    {
-        lock (_writerLock)
-        {
-            try
-            {
-                _writerDisposable?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                logger.WriterDisposeFailed(ex);
-            }
-
-            _writerDisposable = null;
-        }
-    }
-
-    private void CleanupRecordingResources()
-    {
-        lock (_stateLock)
-        {
-            _isWriting = false;
-            _isInitialized = false;
-            _isPreRolling = false;
-        }
-
-        if (_soundInSource != null)
-        {
-            _soundInSource.DataAvailable -= OnDataAvailable;
-        }
-
-        if (_capture != null)
-        {
-            StopCapture();
-            _capture.Dispose();
-            _capture = null;
-        }
-
-        _processedSource?.Dispose();
-        _processedSource = null;
-
-        _soundInSource?.Dispose();
-        _soundInSource = null;
-
-        _readBuffer = null;
-        _preRollBuffer = null;
-        _preRollBytesWritten = 0;
-
-        DisposeWriter();
-    }
-
-    private static (AudioDeviceErrorType errorType, string message) ClassifyCoreAudioException(
-        CoreAudioAPIException ex, string deviceName)
-    {
-        return ex.ErrorCode switch
+    private static (AudioDeviceErrorType ErrorType, string Message) ClassifyCoreAudioException(
+        CoreAudioAPIException ex, string deviceName) => ex.ErrorCode switch
         {
             unchecked((int)0x88890004) => (
                 AudioDeviceErrorType.DeviceDisabled,
                 $"Microphone '{deviceName}' was disconnected or disabled."),
-
-            unchecked((int)0x88890017) => (
+            unchecked((int)0x8889000A) or unchecked((int)0x88890017) => (
                 AudioDeviceErrorType.DeviceInUse,
                 $"Microphone '{deviceName}' is being used by another application."),
-
             unchecked((int)0x80070005) => (
                 AudioDeviceErrorType.AccessDenied,
                 $"Access to microphone '{deviceName}' was denied. Check Windows Privacy Settings."),
-
             _ => (
                 AudioDeviceErrorType.InitializationFailed,
-                $"Failed to initialize microphone '{deviceName}'. Error: {ex.Message}")
+                $"Failed to open microphone '{deviceName}'. Error: {ex.Message}")
         };
-    }
 
     public void Dispose()
     {
         if (_disposed)
+        {
             return;
-
-        CleanupRecordingResources();
-        _recordingLock.Dispose();
-        _captureReadyEvent.Dispose();
+        }
 
         _disposed = true;
+        DisarmCore();
+        _device?.Dispose();
+        _device = null;
+        _operationLock.Dispose();
     }
 }

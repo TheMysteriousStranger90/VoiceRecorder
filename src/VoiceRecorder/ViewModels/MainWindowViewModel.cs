@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using ReactiveUI;
 using VoiceRecorder.Interfaces;
 using VoiceRecorder.Logging;
-using VoiceRecorder.Models.Enums;
 using VoiceRecorder.Models.Events;
 
 namespace VoiceRecorder.ViewModels;
@@ -21,7 +20,6 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private string _statusMessage = string.Empty;
     private ViewModelBase _currentView;
     private PageLease? _currentPage;
-    private bool _isLightTheme;
     private bool _disposed;
 
     public string StatusMessage
@@ -36,20 +34,12 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
         private set => this.RaiseAndSetIfChanged(ref _currentView, value);
     }
 
-    public bool IsLightTheme
-    {
-        get => _isLightTheme;
-        set
-        {
-            this.RaiseAndSetIfChanged(ref _isLightTheme, value);
-            _themeService.SetTheme(value ? ThemeVariant.Second : ThemeVariant.Main);
-        }
-    }
-
     public ICommand ShowRecordingViewCommand { get; }
     public ICommand ShowFileExplorerCommand { get; }
     public ICommand ShowSettingsCommand { get; }
-    public ICommand ToggleThemeCommand { get; }
+
+    /// <summary>Loads devices and arms the microphone; executed by the window once it is shown.</summary>
+    public ICommand InitializeCommand { get; }
 
     public MainWindowViewModel(
         IThemeService themeService,
@@ -64,28 +54,17 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
         _recordingViewModel = recordingViewModel;
         _logger = logger;
 
-        var settings = _settingsService.LoadSettings();
-        _isLightTheme = settings.Theme == ThemeVariant.Second;
-        _themeService.SetTheme(settings.Theme);
+        _themeService.SetTheme(_settingsService.LoadSettings().Theme);
 
         ShowRecordingViewCommand = ReactiveCommand.Create(ShowRecordingView);
         ShowFileExplorerCommand = ReactiveCommand.Create(ShowPage<FileExplorerViewModel>);
         ShowSettingsCommand = ReactiveCommand.Create(ShowPage<SettingsViewModel>);
-        ToggleThemeCommand = ReactiveCommand.Create(ToggleTheme);
+        InitializeCommand = ReactiveCommand.CreateFromTask(_recordingViewModel.InitializeAsync);
 
         _currentView = _recordingViewModel;
         UpdateStatusSubscription(_currentView);
     }
 
-    private void ToggleTheme()
-    {
-        IsLightTheme = !IsLightTheme;
-        StatusMessage = IsLightTheme ? "Switched to Second Theme" : "Switched to Main Theme";
-
-        var settings = _settingsService.LoadSettings();
-        settings.Theme = IsLightTheme ? ThemeVariant.Second : ThemeVariant.Main;
-        _settingsService.SaveSettings(settings);
-    }
 
     /// <summary>The recording page is a singleton, so an active recording survives navigation.</summary>
     private void ShowRecordingView()
@@ -122,6 +101,11 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
 
         CurrentView = viewModel;
         UpdateStatusSubscription(viewModel);
+
+        if (viewModel is IActivatablePage activatable)
+        {
+            activatable.OnActivated();
+        }
 
         // Dispose after the new view is in place: this releases the old page's
         // view model and its scoped services (e.g. stops file playback).

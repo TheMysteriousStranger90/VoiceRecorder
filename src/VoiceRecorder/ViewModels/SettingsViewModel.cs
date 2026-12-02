@@ -11,6 +11,7 @@ using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.ViewModels;
 
+/// <summary>Settings page. Page-scoped; edits apply only on "Save".</summary>
 internal sealed class SettingsViewModel : ViewModelBase
 {
     private readonly ISettingsService _settingsService;
@@ -24,15 +25,17 @@ internal sealed class SettingsViewModel : ViewModelBase
     private string _statusMessage = string.Empty;
     private OutputFormat _outputFormat;
     private int _mp3Bitrate;
-    private bool _enableNoiseReduction;
-    private bool _autoGainControl;
-    private float _noiseGateThreshold;
+    private bool _keepMicrophoneArmed;
+    private int _preRollMilliseconds;
 
-    public ObservableCollection<int> AvailableSampleRates { get; }
-    public ObservableCollection<int> AvailableBitsPerSample { get; }
-    public ObservableCollection<int> AvailableChannels { get; }
-    public ObservableCollection<OutputFormat> AvailableOutputFormats { get; }
-    public ObservableCollection<int> AvailableMp3Bitrates { get; }
+    public ObservableCollection<int> AvailableSampleRates { get; } = [8000, 11025, 16000, 22050, 44100, 48000, 96000, 192000];
+    public ObservableCollection<int> AvailableBitsPerSample { get; } = [8, 16, 24, 32];
+    public ObservableCollection<int> AvailableChannels { get; } = [1, 2];
+
+    // MP3/AAC stay hidden until the encoder path (and the bitrate setting) is wired end to end.
+    public ObservableCollection<OutputFormat> AvailableOutputFormats { get; } = [OutputFormat.Wav];
+    public ObservableCollection<int> AvailableMp3Bitrates { get; } = [64, 96, 128, 160, 192, 224, 256, 320];
+    public ObservableCollection<int> AvailablePreRollMilliseconds { get; } = [0, 250, 500, 1000, 2000, AudioSettings.MaxPreRollMilliseconds];
 
     public int SampleRate
     {
@@ -76,25 +79,18 @@ internal sealed class SettingsViewModel : ViewModelBase
         set => this.RaiseAndSetIfChanged(ref _mp3Bitrate, value);
     }
 
-    public bool EnableNoiseReduction
+    /// <summary>Keep the microphone open between recordings (instant start, no lost first seconds on Bluetooth).</summary>
+    public bool KeepMicrophoneArmed
     {
-        get => _enableNoiseReduction;
-        set => this.RaiseAndSetIfChanged(ref _enableNoiseReduction, value);
+        get => _keepMicrophoneArmed;
+        set => this.RaiseAndSetIfChanged(ref _keepMicrophoneArmed, value);
     }
 
-    public bool AutoGainControl
+    public int PreRollMilliseconds
     {
-        get => _autoGainControl;
-        set => this.RaiseAndSetIfChanged(ref _autoGainControl, value);
+        get => _preRollMilliseconds;
+        set => this.RaiseAndSetIfChanged(ref _preRollMilliseconds, value);
     }
-
-    public float NoiseGateThreshold
-    {
-        get => _noiseGateThreshold;
-        set => this.RaiseAndSetIfChanged(ref _noiseGateThreshold, value);
-    }
-
-    public string NoiseGateThresholdText => $"{NoiseGateThreshold:F0} dB";
 
     public ICommand SaveSettingsCommand { get; }
     public ICommand ResetSettingsCommand { get; }
@@ -113,68 +109,41 @@ internal sealed class SettingsViewModel : ViewModelBase
         _appPaths = appPaths;
         _logger = logger;
 
-        AvailableSampleRates =
-        [
-            8000, 11025, 16000, 22050, 44100, 48000, 96000, 192000
-        ];
-
-        AvailableBitsPerSample = [8, 16, 24, 32];
-        AvailableChannels = [1, 2];
-
-        AvailableOutputFormats =
-        [
-            OutputFormat.Wav,
-            //OutputFormat.Mp3,
-            //OutputFormat.Aac
-        ];
-
-        AvailableMp3Bitrates =
-        [
-            64, 96, 128, 160, 192, 224, 256, 320
-        ];
-
         SaveSettingsCommand = ReactiveCommand.Create(SaveSettings);
         ResetSettingsCommand = ReactiveCommand.Create(ResetSettings);
         OpenLogsFolderCommand = ReactiveCommand.CreateFromTask(OpenLogsFolderAsync);
 
-        this.WhenAnyValue(x => x.NoiseGateThreshold)
-            .Subscribe(_ => this.RaisePropertyChanged(nameof(NoiseGateThresholdText)));
+        Apply(_settingsService.LoadSettings());
 
-        LoadSettings();
+        // The theme service is the single source of truth for the theme in effect.
+        IsLightTheme = _themeService.CurrentTheme == ThemeVariant.Second;
+        UpdateStatus("Settings loaded");
     }
 
-    private void LoadSettings()
+    private void Apply(AudioSettings settings)
     {
-        var settings = _settingsService.LoadSettings();
         SampleRate = settings.SampleRate;
         BitsPerSample = settings.BitsPerSample;
         Channels = settings.Channels;
         IsLightTheme = settings.Theme == ThemeVariant.Second;
         OutputFormat = settings.OutputFormat;
         Mp3Bitrate = settings.Mp3Bitrate;
-        EnableNoiseReduction = settings.EnableNoiseReduction;
-        AutoGainControl = settings.AutoGainControl;
-        NoiseGateThreshold = settings.NoiseGateThreshold;
-
-        _themeService.SetTheme(settings.Theme);
-
-        UpdateStatus("Settings loaded");
+        KeepMicrophoneArmed = settings.KeepMicrophoneArmed;
+        PreRollMilliseconds = settings.PreRollMilliseconds;
     }
 
     private void SaveSettings()
     {
-        var settings = new AudioSettings
-        {
-            SampleRate = SampleRate,
-            BitsPerSample = BitsPerSample,
-            Channels = Channels,
-            Theme = IsLightTheme ? ThemeVariant.Second : ThemeVariant.Main,
-            OutputFormat = OutputFormat,
-            Mp3Bitrate = Mp3Bitrate,
-            EnableNoiseReduction = EnableNoiseReduction,
-            AutoGainControl = AutoGainControl,
-            NoiseGateThreshold = NoiseGateThreshold
-        };
+        // Start from the stored settings so fields without UI (noise reduction, ...) are preserved.
+        var settings = _settingsService.LoadSettings();
+        settings.SampleRate = SampleRate;
+        settings.BitsPerSample = BitsPerSample;
+        settings.Channels = Channels;
+        settings.Theme = IsLightTheme ? ThemeVariant.Second : ThemeVariant.Main;
+        settings.OutputFormat = OutputFormat;
+        settings.Mp3Bitrate = Mp3Bitrate;
+        settings.KeepMicrophoneArmed = KeepMicrophoneArmed;
+        settings.PreRollMilliseconds = PreRollMilliseconds;
 
         if (!settings.IsValid())
         {
@@ -182,26 +151,20 @@ internal sealed class SettingsViewModel : ViewModelBase
             return;
         }
 
-        _settingsService.SaveSettings(settings);
-        _themeService.SetTheme(settings.Theme);
+        if (!_settingsService.SaveSettings(settings))
+        {
+            UpdateStatus("Failed to save settings. See the log for details.");
+            return;
+        }
 
+        _themeService.SetTheme(settings.Theme);
         UpdateStatus("Settings saved successfully");
     }
 
     private void ResetSettings()
     {
-        var defaultSettings = new AudioSettings();
-        SampleRate = defaultSettings.SampleRate;
-        BitsPerSample = defaultSettings.BitsPerSample;
-        Channels = defaultSettings.Channels;
-        IsLightTheme = defaultSettings.Theme == ThemeVariant.Second;
-        OutputFormat = defaultSettings.OutputFormat;
-        Mp3Bitrate = defaultSettings.Mp3Bitrate;
-        EnableNoiseReduction = defaultSettings.EnableNoiseReduction;
-        AutoGainControl = defaultSettings.AutoGainControl;
-        NoiseGateThreshold = defaultSettings.NoiseGateThreshold;
-
-        UpdateStatus("Settings reset to default");
+        Apply(new AudioSettings());
+        UpdateStatus("Settings reset to default (not saved yet)");
     }
 
     private async Task OpenLogsFolderAsync()

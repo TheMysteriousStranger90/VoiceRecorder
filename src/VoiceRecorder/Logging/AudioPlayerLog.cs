@@ -30,9 +30,6 @@ internal static partial class AudioPlayerLog
     [LoggerMessage(EventId = 4008, Level = LogLevel.Information, Message = "Playback stopped")]
     public static partial void PlaybackStopped(this ILogger logger);
 
-    [LoggerMessage(EventId = 4009, Level = LogLevel.Debug, Message = "Playback speed {Speed}x requested (not implemented)")]
-    public static partial void PlaybackSpeedNotImplemented(this ILogger logger, float speed);
-
-    [LoggerMessage(EventId = 4010, Level = LogLevel.Error, Message = "Error while disposing the audio player")]
-    public static partial void DisposeFailed(this ILogger logger, Exception exception);
+    [LoggerMessage(EventId = 4009, Level = LogLevel.Debug, Message = "Progress update skipped")]
+    public static partial void ProgressUpdateSkipped(this ILogger logger, Exception exception);
 }
