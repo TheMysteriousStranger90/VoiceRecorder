@@ -5,14 +5,17 @@
     </PropertyGroup>
     <ItemGroup>
         <!-- Avalonia UI Framework -->
-        <PackageVersion Include="Avalonia" Version="11.3.23" />
-        <PackageVersion Include="Avalonia.Desktop" Version="11.3.23" />
-        <PackageVersion Include="Avalonia.Svg.Skia" Version="11.3.0" />
-        <PackageVersion Include="Avalonia.Themes.Fluent" Version="11.3.23" />
-        <PackageVersion Include="Avalonia.Fonts.Inter" Version="11.3.23" />
-        <PackageVersion Include="Avalonia.Diagnostics" Version="11.3.23" />
-        <!-- Last release of this package line; replaced by ReactiveUI.Avalonia for Avalonia 12 -->
-        <PackageVersion Include="Avalonia.ReactiveUI" Version="11.3.9" />
+        <PackageVersion Include="Avalonia" Version="12.2.1" />
+        <PackageVersion Include="Avalonia.Desktop" Version="12.2.1" />
+        <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+        <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.2.1" />
+
+        <!-- Avalonia 12 successors of Avalonia.ReactiveUI and Avalonia.Svg.Skia.
+             ReactiveUI.Avalonia 12.0.x is the last line on ReactiveUI 23 / System.Reactive.
+             12.1+ moves to ReactiveUI 24+, which replaces System.Reactive with ReactiveUI.Primitives
+             (no Subject/CompositeDisposable/Rx operators): a separate migration. 14.x targets Avalonia 11. -->
+        <PackageVersion Include="ReactiveUI.Avalonia" Version="12.0.3" />
+        <PackageVersion Include="Svg.Controls.Skia.Avalonia" Version="12.2.0" />
 
         <!-- Dependency Injection -->
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />

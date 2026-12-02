@@ -16,7 +16,15 @@ namespace VoiceRecorder.Views;
     Justification = "Window class used across assemblies")]
 public partial class MainWindow : Window
 {
+    private static readonly Uri AssetsBaseUri = new("avares://AzioVoiceRecorder/");
+
     private readonly IThemeService? _themeService;
+    private StyleInclude? _secondThemeStyles;
+
+    private StyleInclude SecondThemeStyles => _secondThemeStyles ??= new StyleInclude(AssetsBaseUri)
+    {
+        Source = new Uri("avares://AzioVoiceRecorder/Styles/SecondTheme.axaml")
+    };
     private readonly ILogger? _logger;
     private bool _isClosing;
 
@@ -55,22 +63,21 @@ public partial class MainWindow : Window
         ApplyTheme(e.Theme);
     }
 
+    /// <summary>
+    /// MainTheme is always loaded (from MainWindow.axaml); the second theme is an override layer
+    /// that is added on top or removed, instead of clearing and reloading every style.
+    /// </summary>
     private void ApplyTheme(ThemeVariant theme)
     {
-        var styles = this.Styles;
-        styles.Clear();
+        bool isApplied = Styles.Contains(SecondThemeStyles);
 
-        styles.Add(new StyleInclude(new Uri("resm:Styles?assembly=AzioVoiceRecorder"))
+        if (theme == ThemeVariant.Second && !isApplied)
         {
-            Source = new Uri("avares://AzioVoiceRecorder/Styles/MainTheme.axaml")
-        });
-
-        if (theme == ThemeVariant.Second)
+            Styles.Add(SecondThemeStyles);
+        }
+        else if (theme != ThemeVariant.Second && isApplied)
         {
-            styles.Add(new StyleInclude(new Uri("resm:Styles?assembly=AzioVoiceRecorder"))
-            {
-                Source = new Uri("avares://AzioVoiceRecorder/Styles/SecondTheme.axaml")
-            });
+            Styles.Remove(SecondThemeStyles);
         }
     }
 

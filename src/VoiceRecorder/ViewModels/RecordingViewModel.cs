@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Reactive;
 using System.Reactive.Disposables;
+using System.Reactive.Disposables.Fluent;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
 using System.Windows.Input;
@@ -210,16 +211,16 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 
         // Device switches run one at a time, in request order.
         _deviceRequests
-            .Select(deviceId => Observable.FromAsync(() => ApplyDeviceAsync(deviceId), RxApp.MainThreadScheduler))
+            .Select(deviceId => Observable.FromAsync(() => ApplyDeviceAsync(deviceId), RxSchedulers.MainThreadScheduler))
             .Concat()
             .Subscribe()
             .DisposeWith(_disposables);
 
         // Plugging a headset raises several notifications at once (added, state, default); reload once.
         _deviceListChanges
-            .Throttle(DeviceChangeThrottle, RxApp.TaskpoolScheduler)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Select(_ => Observable.FromAsync(LoadDevicesAsync, RxApp.MainThreadScheduler))
+            .Throttle(DeviceChangeThrottle, RxSchedulers.TaskpoolScheduler)
+            .ObserveOn(RxSchedulers.MainThreadScheduler)
+            .Select(_ => Observable.FromAsync(LoadDevicesAsync, RxSchedulers.MainThreadScheduler))
             .Concat()
             .Subscribe()
             .DisposeWith(_disposables);
@@ -570,7 +571,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 
         _timerSubscription = Observable
             .Interval(TimeSpan.FromMilliseconds(100))
-            .ObserveOn(RxApp.MainThreadScheduler)
+            .ObserveOn(RxSchedulers.MainThreadScheduler)
             .Subscribe(_ => UpdateTimerFromRecorder());
     }
 

@@ -1,7 +1,7 @@
 ﻿using System.Reflection;
 using System.Runtime.InteropServices;
 using Avalonia;
-using Avalonia.ReactiveUI;
+using ReactiveUI.Avalonia;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using VoiceRecorder.Extensions;
@@ -36,7 +36,7 @@ internal static class Program
 
         try
         {
-            return BuildAvaloniaApp(services).StartWithClassicDesktopLifetime(args);
+            return BuildAvaloniaApp(services, logger).StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)
         {
@@ -51,17 +51,19 @@ internal static class Program
 
     /// <summary>Entry point for the Avalonia designer: builds the app without services.</summary>
     public static AppBuilder BuildAvaloniaApp()
-        => Configure(AppBuilder.Configure<App>());
-
-    private static AppBuilder BuildAvaloniaApp(IServiceProvider services)
-        => Configure(AppBuilder.Configure(() => new App { Services = services }));
-
-    private static AppBuilder Configure(AppBuilder builder)
-        => builder
+        => AppBuilder.Configure<App>()
             .UsePlatformDetect()
             .WithInterFont()
             .LogToTrace()
-            .UseReactiveUI();
+            .UseReactiveUI(_ => { });
+
+    private static AppBuilder BuildAvaloniaApp(IServiceProvider services, ILogger logger)
+        => AppBuilder.Configure(() => new App { Services = services })
+            .UsePlatformDetect()
+            .WithInterFont()
+            .LogToTrace()
+            .UseReactiveUI(reactiveUi => reactiveUi.WithExceptionHandler(
+                GlobalExceptionHandlers.CreateReactiveExceptionHandler(logger)));
 
     private static string GetVersion()
         => typeof(Program).Assembly

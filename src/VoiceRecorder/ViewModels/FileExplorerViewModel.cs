@@ -1,6 +1,7 @@
 ﻿using System.Collections.ObjectModel;
 using System.Reactive;
 using System.Reactive.Disposables;
+using System.Reactive.Disposables.Fluent;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
 using System.Windows.Input;
@@ -149,9 +150,9 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
         SkipBackwardCommand = ReactiveCommand.CreateFromTask(() => SkipAsync(-SkipStep));
 
         _seekRequests
-            .Throttle(SeekThrottle, RxApp.TaskpoolScheduler)
-            .ObserveOn(RxApp.MainThreadScheduler)
-            .Select(progress => Observable.FromAsync(() => SeekToProgressAsync(progress), RxApp.MainThreadScheduler))
+            .Throttle(SeekThrottle, RxSchedulers.TaskpoolScheduler)
+            .ObserveOn(RxSchedulers.MainThreadScheduler)
+            .Select(progress => Observable.FromAsync(() => SeekToProgressAsync(progress), RxSchedulers.MainThreadScheduler))
             .Concat()
             .Subscribe()
             .DisposeWith(_disposables);

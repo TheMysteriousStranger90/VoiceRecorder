@@ -1,7 +1,6 @@
 ﻿using System.Reactive;
 using Avalonia.Threading;
 using Microsoft.Extensions.Logging;
-using ReactiveUI;
 using VoiceRecorder.Logging;
 
 namespace VoiceRecorder.Services;
@@ -20,10 +19,14 @@ internal static class GlobalExceptionHandlers
             logger.UnobservedTaskException(e.Exception);
             e.SetObserved();
         };
-
-        // Without a handler ReactiveUI rethrows unhandled command errors on the UI thread and the app dies.
-        RxApp.DefaultExceptionHandler = Observer.Create<Exception>(logger.UnhandledReactiveException);
     }
+
+    /// <summary>
+    /// ReactiveUI's default exception handler (passed to <c>UseReactiveUI(b => b.WithExceptionHandler(...))</c>).
+    /// Without it ReactiveUI rethrows unhandled command errors on the UI thread and the app dies.
+    /// </summary>
+    public static IObserver<Exception> CreateReactiveExceptionHandler(ILogger logger)
+        => Observer.Create<Exception>(logger.UnhandledReactiveException);
 
     /// <summary>
     /// UI-thread handler; call after Avalonia is initialized. The exception is logged and marked handled,
