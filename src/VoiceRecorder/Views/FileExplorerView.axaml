@@ -1,0 +1,358 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:VoiceRecorder.ViewModels"
+             xmlns:models="using:VoiceRecorder.Models"
+             xmlns:controls="clr-namespace:VoiceRecorder.Controls"
+             xmlns:conv="using:VoiceRecorder.Converters"
+             x:Class="VoiceRecorder.Views.FileExplorerView"
+             x:DataType="vm:FileExplorerViewModel">
+
+    <UserControl.Resources>
+        <conv:PlayPauseIconConverter x:Key="PlayPauseIconConverter"/>
+        <conv:PlayingFileConverter x:Key="PlayingFileConverter"/>
+    </UserControl.Resources>
+
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto,Auto">
+        <!-- Header -->
+        <TextBlock Grid.Row="0"
+                   Text="Recorded Files"
+                   FontSize="20"
+                   Foreground="White"
+                   HorizontalAlignment="Center"
+                   Margin="0,10,0,10"/>
+
+        <!-- Search and filters -->
+        <StackPanel Grid.Row="1" Margin="10,0,10,0" Spacing="6">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
+                <TextBox Grid.Column="0"
+                         Text="{Binding SearchText}"
+                         PlaceholderText="Search names and notes"
+                         ToolTip.Tip="All words must appear in the file name or its note"/>
+                <ComboBox Grid.Column="1"
+                          ItemsSource="{Binding AvailableDevices}"
+                          SelectedItem="{Binding SelectedDevice}"
+                          MinWidth="150" MaxWidth="230"
+                          Margin="8,0,0,0"
+                          ToolTip.Tip="Show the recordings of one device"/>
+                <ComboBox Grid.Column="2"
+                          ItemsSource="{Binding DateRanges}"
+                          SelectedItem="{Binding SelectedDateRange}"
+                          MinWidth="140"
+                          Margin="8,0,0,0"
+                          ToolTip.Tip="Show recordings created in this period"/>
+                <Button Grid.Column="3" Command="{Binding ClearFiltersCommand}" ToolTip.Tip="Clear search and filters" Margin="8,0,0,0">
+                    <PathIcon Data="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"
+                              Width="14" Height="14"/>
+                </Button>
+                <Button Grid.Column="4" Command="{Binding RefreshFilesCommand}" ToolTip.Tip="Refresh File List" Margin="5,0,0,0">
+                    <PathIcon Data="{StaticResource RefreshIconGeometry}" Width="16" Height="16"/>
+                </Button>
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsCustomDateRange}">
+                    <TextBlock Text="From" VerticalAlignment="Center" Foreground="LightGray"/>
+                    <CalendarDatePicker SelectedDate="{Binding CustomFrom}" PlaceholderText="Any"/>
+                    <TextBlock Text="to" VerticalAlignment="Center" Foreground="LightGray"/>
+                    <CalendarDatePicker SelectedDate="{Binding CustomTo}" PlaceholderText="Any"/>
+                </StackPanel>
+
+                <!-- Playback: speed (pitch preserved) and output device -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="Speed" VerticalAlignment="Center" Foreground="LightGray"/>
+                    <ComboBox ItemsSource="{Binding PlaybackSpeeds}"
+                              SelectedItem="{Binding SelectedSpeed}"
+                              MinWidth="80"
+                              ToolTip.Tip="Playback speed; the voice keeps its pitch"/>
+                    <TextBlock Text="Output" VerticalAlignment="Center" Foreground="LightGray" Margin="8,0,0,0"/>
+                    <ComboBox ItemsSource="{Binding OutputDevices}"
+                              SelectedItem="{Binding SelectedOutputDevice}"
+                              MinWidth="200" MaxWidth="320"
+                              ToolTip.Tip="Where recordings are played; switching moves the current playback"/>
+                </StackPanel>
+            </Grid>
+            <TextBlock Text="{Binding FilterSummary}"
+                       IsVisible="{Binding FilterSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                       FontSize="11" Foreground="LightGray"/>
+        </StackPanel>
+
+        <!-- File List -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ListBox ItemsSource="{Binding Files}"
+                     SelectedItem="{Binding SelectedFile}"
+                     x:Name="FilesList"
+                     Background="Transparent"
+                     Margin="10">
+                <ListBox.ItemTemplate>
+                    <DataTemplate DataType="{x:Type models:AudioFileItem}">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" Margin="0,5">
+                            <!-- Play Button -->
+                            <Button Grid.Column="0"
+                                    Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).PlayFileCommand}"
+                                    CommandParameter="{Binding}"
+                                    Background="Transparent" BorderThickness="0"
+                                    Margin="0,0,10,0">
+                                <PathIcon Width="16" Height="16">
+                                    <PathIcon.Data>
+                                        <MultiBinding Converter="{StaticResource PlayPauseIconConverter}">
+                                            <Binding Path="$parent[UserControl].((vm:FileExplorerViewModel)DataContext).IsActuallyPlaying"/>
+                                            <Binding Path="$parent[UserControl].((vm:FileExplorerViewModel)DataContext).CurrentPlayingFile"/>
+                                            <Binding Path="."/>
+                                        </MultiBinding>
+                                    </PathIcon.Data>
+                                </PathIcon>
+                            </Button>
+
+                            <!-- File Info -->
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Name}"
+                                           IsVisible="{Binding !IsEditing}"
+                                           VerticalAlignment="Center"
+                                           FontWeight="Medium"
+                                           Foreground="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).CurrentPlayingFile,
+                                                    Converter={StaticResource PlayingFileConverter},
+                                                    ConverterParameter={Binding}}"/>
+
+                                <!-- Inline rename: Enter saves, Escape cancels -->
+                                <Grid ColumnDefinitions="*,Auto,Auto" IsVisible="{Binding IsEditing}">
+                                    <TextBox Grid.Column="0"
+                                             Text="{Binding EditName}"
+                                             IsVisible="{Binding IsEditing}"
+                                             KeyDown="OnRenameKeyDown"
+                                             PropertyChanged="OnRenameBoxPropertyChanged"
+                                             ToolTip.Tip="New name (the extension is kept). Enter to save, Esc to cancel"/>
+                                    <Button Grid.Column="1"
+                                            Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).CommitRenameCommand}"
+                                            CommandParameter="{Binding}"
+                                            ToolTip.Tip="Save name"
+                                            Background="Transparent" BorderThickness="0" Margin="4,0,0,0">
+                                        <PathIcon Data="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z" Width="14" Height="14"/>
+                                    </Button>
+                                    <Button Grid.Column="2"
+                                            Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).CancelRenameCommand}"
+                                            CommandParameter="{Binding}"
+                                            ToolTip.Tip="Cancel"
+                                            Background="Transparent" BorderThickness="0">
+                                        <PathIcon Data="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"
+                                                  Width="12" Height="12"/>
+                                    </Button>
+                                </Grid>
+                                <TextBlock Text="{Binding RenameError}"
+                                           IsVisible="{Binding RenameError, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                           FontSize="11" Foreground="#FF8A80" TextWrapping="Wrap"/>
+
+                                <TextBlock FontSize="10" Foreground="LightGray" Text="{Binding RelativePath}"/>
+                                <TextBlock FontSize="10" Foreground="WhiteSmoke">
+                                    <Run Text="{Binding FormattedDuration}"/> | <Run Text="{Binding FormattedSize}"/>
+                                </TextBlock>
+                                <TextBlock Text="{Binding NotePreview}"
+                                           IsVisible="{Binding HasNote}"
+                                           FontSize="11" FontStyle="Italic" Foreground="#B8C4FF"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+
+                            <TextBlock Grid.Column="2"
+                                       Text="{Binding DateCreated, StringFormat='{}{0:dd.MM.yy HH:mm}'}"
+                                       VerticalAlignment="Center" Margin="10,0" FontSize="11" Foreground="LightGray"/>
+
+                            <!-- Rename Button -->
+                            <Button Grid.Column="3"
+                                    Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).BeginRenameCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="Rename"
+                                    Background="Transparent" BorderThickness="0"
+                                    Margin="5,0">
+                                <PathIcon Data="M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z"
+                                          Width="16" Height="16"/>
+                            </Button>
+
+                            <!-- Export Button -->
+                            <Button Grid.Column="4"
+                                    Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).ExportFileCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="Export / convert to WAV, MP3 or AAC"
+                                    Background="Transparent" BorderThickness="0"
+                                    Margin="5,0">
+                                <PathIcon Data="M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z" Width="16" Height="16"/>
+                            </Button>
+
+                            <!-- Delete Button -->
+                            <Button Grid.Column="5"
+                                    Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).DeleteFileCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="Delete File"
+                                    Background="Transparent" BorderThickness="0"
+                                    Margin="5,0">
+                                <PathIcon Data="{StaticResource DeleteIconGeometry}" Width="16" Height="16"/>
+                            </Button>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </ScrollViewer>
+
+        <!-- Notes of the selected recording -->
+        <Border Grid.Row="3"
+                Background="#303040"
+                CornerRadius="8"
+                Margin="10,0,10,10"
+                Padding="15"
+                IsVisible="{Binding HasSelection}">
+            <Grid RowDefinitions="Auto,Auto,Auto">
+                <TextBlock Grid.Row="0"
+                           Text="{Binding SelectedFile.Name, StringFormat='Note: {0}'}"
+                           Foreground="White" FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"/>
+                <TextBox Grid.Row="1"
+                         Text="{Binding NoteDraft}"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         MinHeight="60" MaxHeight="120"
+                         Margin="0,8"
+                         PlaceholderText="Add a note: topic, people, follow-ups. Notes are searchable."/>
+                <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                    <TextBlock Text="Unsaved changes" VerticalAlignment="Center" FontSize="11" Foreground="LightGray"
+                               IsVisible="{Binding IsNoteDirty}"/>
+                    <Button Content="Save note" Command="{Binding SaveNoteCommand}" Padding="16,6"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Export Panel -->
+        <Border Grid.Row="4"
+                Background="#303040"
+                CornerRadius="8"
+                Margin="10,0,10,0"
+                Padding="15"
+                IsVisible="{Binding Export.IsOpen}">
+            <StackPanel Spacing="10">
+                <TextBlock Text="Export recording" FontSize="16" FontWeight="SemiBold" Foreground="White"/>
+                <TextBlock Text="{Binding Export.SourceDescription}" Foreground="LightGray" FontSize="12"
+                           TextTrimming="CharacterEllipsis"/>
+
+                <Grid ColumnDefinitions="Auto,*,Auto,*" RowDefinitions="Auto">
+                    <TextBlock Grid.Column="0" Text="Format" VerticalAlignment="Center" Foreground="LightGray" Margin="0,0,10,0"/>
+                    <ComboBox Grid.Column="1"
+                              ItemsSource="{Binding Export.AvailableFormats}"
+                              SelectedItem="{Binding Export.Format}"
+                              IsEnabled="{Binding !Export.IsExporting}"
+                              HorizontalAlignment="Stretch"
+                              ToolTip.Tip="MP3: 48–128 kbps mono, 96–320 kbps stereo. AAC (.m4a): 96/128/160/192 kbps, 44.1/48 kHz."/>
+                    <TextBlock Grid.Column="2" Text="Bitrate (kbps)" VerticalAlignment="Center" Foreground="LightGray"
+                               Margin="20,0,10,0" IsVisible="{Binding Export.IsCompressed}"/>
+                    <ComboBox Grid.Column="3"
+                              ItemsSource="{Binding Export.AvailableBitrates}"
+                              SelectedItem="{Binding Export.Bitrate}"
+                              IsVisible="{Binding Export.IsCompressed}"
+                              IsEnabled="{Binding !Export.IsExporting}"
+                              HorizontalAlignment="Stretch"/>
+                </Grid>
+
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding Export.Progress}" Height="6"
+                             IsVisible="{Binding Export.IsExporting}"/>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                    <Button Content="Export…" Command="{Binding Export.ExportCommand}" Padding="16,6"
+                            ToolTip.Tip="Choose where to save the converted file"/>
+                    <Button Content="Cancel" Command="{Binding Export.CancelCommand}" Padding="16,6"
+                            IsVisible="{Binding Export.IsExporting}"/>
+                    <Button Content="Close" Command="{Binding Export.CloseCommand}" Padding="16,6"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Player Controls -->
+        <Border Grid.Row="5"
+                Background="#303040"
+                CornerRadius="8"
+                Margin="10"
+                Padding="15"
+                IsVisible="{Binding IsPlaying}">
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto">
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,10" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding CurrentPlayingFile}"
+                               Foreground="White"
+                               FontSize="14"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding PlaybackStatus}"
+                               Foreground="Gray"
+                               FontSize="12"/>
+                </StackPanel>
+
+                <!-- Progress Bar -->
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+                    <Slider Grid.Column="0"
+                            Value="{Binding PlaybackProgress}"
+                            Minimum="0"
+                            Maximum="1"
+                            VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding CurrentPositionText}"
+                               Foreground="LightGray"
+                               FontSize="11"
+                               Margin="10,0,0,0"
+                               VerticalAlignment="Center"/>
+                </Grid>
+
+                <!-- Playback Controls -->
+                <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,10">
+                    <Button Command="{Binding SkipBackwardCommand}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Margin="0,0,10,0"
+                            ToolTip.Tip="Skip Backward 10s">
+                        <PathIcon Data="M11.5,12L20,18V6M11,18V6L2.5,12L11,18Z" Width="20" Height="20"/>
+                    </Button>
+
+                    <Button Command="{Binding PlayPauseCommand}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Margin="0,0,10,0"
+                            ToolTip.Tip="Play/Pause">
+                        <PathIcon Width="24" Height="24">
+                            <PathIcon.Data>
+                                <MultiBinding Converter="{StaticResource PlayPauseIconConverter}">
+                                    <Binding Path="IsActuallyPlaying"/>
+                                </MultiBinding>
+                            </PathIcon.Data>
+                        </PathIcon>
+                    </Button>
+
+                    <Button Command="{Binding StopCommand}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Margin="0,0,10,0"
+                            ToolTip.Tip="Stop">
+                        <PathIcon Data="{StaticResource StopIcon}" Width="24" Height="24"/>
+                    </Button>
+
+                    <Button Command="{Binding SkipForwardCommand}"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            ToolTip.Tip="Skip Forward 10s">
+                        <PathIcon Data="M13,6V18L21.5,12M4,18L12.5,12L4,6V18Z" Width="20" Height="20"/>
+                    </Button>
+                </StackPanel>
+
+                <!-- Volume Control -->
+                <StackPanel Grid.Row="3"
+                            Orientation="Horizontal"
+                            HorizontalAlignment="Stretch">
+                    <PathIcon Data="{StaticResource VolumeIcon}"
+                              Width="16"
+                              Height="16"
+                              Margin="0,0,10,0"
+                              VerticalAlignment="Center"/>
+                    <Slider Value="{Binding Volume}"
+                            MinWidth="100"
+                            Minimum="0"
+                            Maximum="1"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="Volume"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

@@ -10,9 +10,9 @@ on:
     workflow_dispatch:
 
 env:
-    DOTNET_VERSION: '9.0.x'
-    SOLUTION_NAME: 'VoiceRecorder.sln'
-    PROJECT_PATH: 'VoiceRecorder/VoiceRecorder.csproj'
+    DOTNET_VERSION: '10.0.x'
+    SOLUTION_NAME: 'VoiceRecorder.slnx'
+    PROJECT_PATH: 'src/VoiceRecorder/VoiceRecorder.csproj'
     ARTIFACT_NAME: 'AzioVoiceRecorder'
     EXE_NAME: 'AzioVoiceRecorder.exe'
 
@@ -37,9 +37,6 @@ jobs:
 
             - name: Restore dependencies
               run: dotnet restore ${{ env.SOLUTION_NAME }}
-
-            - name: Fix code formatting
-              run: dotnet format ${{ env.SOLUTION_NAME }} --verbosity diagnostic
 
             - name: Check code formatting
               run: dotnet format ${{ env.SOLUTION_NAME }} --verify-no-changes --verbosity diagnostic
@@ -91,19 +88,17 @@ jobs:
                   dotnet build ${{ env.SOLUTION_NAME }} `
                     --configuration ${{ matrix.configuration }} `
                     --no-restore `
-                    /p:ContinuousIntegrationBuild=true `
-                    /p:AssemblyName=AzioVoiceRecorder
+                    /p:ContinuousIntegrationBuild=true
 
+            # xUnit v3 runs on Microsoft Testing Platform (see "test.runner" in global.json)
             - name: Run Unit Tests
               if: matrix.configuration == 'Release'
               run: |
-                  dotnet test ${{ env.SOLUTION_NAME }} `
+                  dotnet test --solution ${{ env.SOLUTION_NAME }} `
                     --configuration ${{ matrix.configuration }} `
                     --no-build `
-                    --verbosity normal `
-                    --logger "trx;LogFileName=test-results.trx" `
+                    --report-xunit-trx `
                     --results-directory ./TestResults
-              continue-on-error: true
 
             - name: Upload Test Results
               if: always() && matrix.configuration == 'Release'
@@ -117,7 +112,7 @@ jobs:
               uses: actions/upload-artifact@v4
               with:
                   name: Build-Artifacts-${{ matrix.configuration }}
-                  path: VoiceRecorder/bin/${{ matrix.configuration }}
+                  path: src/VoiceRecorder/bin/${{ matrix.configuration }}
                   retention-days: 7
 
     # ============================================
@@ -147,7 +142,7 @@ jobs:
                   if ("${{ github.ref }}" -match "refs/tags/v(.*)") {
                     $version = $matches[1]
                   } else {
-                    $version = "1.3.1-dev.${{ github.run_number }}"
+                    $version = "1.6.0-dev.${{ github.run_number }}"
                   }
                   echo "version=$version" >> $env:GITHUB_OUTPUT
                   echo "Version: $version"

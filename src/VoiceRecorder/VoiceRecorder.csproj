@@ -1,0 +1,106 @@
+﻿<!--
+    Author: Bohdan Harabadzhyu
+    Description: This is AzioVoice Recorder - A voice recording application.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- Shared language/analysis settings live in ../../Directory.Build.props -->
+    <PropertyGroup>
+        <OutputType>WinExe</OutputType>
+        <!-- Required by the [LibraryImport] source generator (WindowsInstanceService) -->
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+        <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+        <ApplicationManifest>app.manifest</ApplicationManifest>
+        <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+        <ApplicationIcon>./Assets/icon.ico</ApplicationIcon>
+
+        <!-- Assembly Naming -->
+        <AssemblyName>AzioVoiceRecorder</AssemblyName>
+        <RootNamespace>VoiceRecorder</RootNamespace>
+
+        <Version>1.6.0.0</Version>
+        <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+
+        <!-- Product Info -->
+        <Authors>Bohdan Harabadzhyu</Authors>
+        <Company>Bohdan Harabadzhyu</Company>
+        <Product>AzioVoice Recorder</Product>
+        <Description>A voice recording application with advanced audio filtering and real-time visualization.</Description>
+        <Copyright>Copyright © 2023 Bohdan Harabadzhyu</Copyright>
+
+        <!-- Repository Info -->
+        <RepositoryUrl>https://github.com/TheMysteriousStranger90/VoiceRecorder</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
+        <PackageProjectUrl>https://github.com/TheMysteriousStranger90/VoiceRecorder</PackageProjectUrl>
+        <PackageLicenseExpression>MIT</PackageLicenseExpression>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+
+        <!-- Publishing Settings - Hybrid Approach -->
+        <PublishSingleFile>true</PublishSingleFile>
+        <PublishTrimmed>false</PublishTrimmed>
+        <SelfContained>true</SelfContained>
+        <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+        <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+        <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+        <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+
+        <!-- ReadyToRun for faster startup (Hybrid approach) -->
+        <PublishReadyToRun>true</PublishReadyToRun>
+        <PublishReadyToRunShowWarnings>true</PublishReadyToRunShowWarnings>
+        <PublishReadyToRunComposite>true</PublishReadyToRunComposite>
+
+        <!-- Runtime: workstation concurrent GC (Server GC is meant for server workloads) -->
+        <TieredCompilation>true</TieredCompilation>
+        <TieredCompilationQuickJit>true</TieredCompilationQuickJit>
+        <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+
+        <!-- Debug Settings -->
+        <DebugType>embedded</DebugType>
+        <DebugSymbols>true</DebugSymbols>
+
+        <!-- CSCore only ships .NET Framework assets -->
+        <NoWarn>$(NoWarn);NU1701</NoWarn>
+    </PropertyGroup>
+
+    <!-- Release Configuration -->
+    <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+        <Optimize>true</Optimize>
+        <DebugType>none</DebugType>
+        <DebugSymbols>false</DebugSymbols>
+        <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    </PropertyGroup>
+
+    <!-- Debug Configuration -->
+    <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+        <Optimize>false</Optimize>
+        <DefineConstants>$(DefineConstants);DEBUG;TRACE</DefineConstants>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Avalonia"/>
+        <PackageReference Include="Avalonia.Desktop"/>
+        <PackageReference Include="Avalonia.Themes.Fluent"/>
+        <PackageReference Include="Avalonia.Fonts.Inter"/>
+        <PackageReference Include="ReactiveUI.Avalonia"/>
+        <PackageReference Include="Svg.Controls.Skia.Avalonia"/>
+        <PackageReference Include="CSCore"/>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection"/>
+        <PackageReference Include="Microsoft.Extensions.Logging"/>
+        <PackageReference Include="Microsoft.Extensions.Logging.Debug"/>
+        <PackageReference Include="Serilog.Extensions.Logging"/>
+        <PackageReference Include="Serilog.Sinks.File"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="VoiceRecorder.Tests"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <AvaloniaResource Include="Styles\**"/>
+        <AvaloniaResource Include="Assets\**"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\..\README.md" Pack="true" PackagePath="\"/>
+    </ItemGroup>
+</Project>

@@ -1,0 +1,359 @@
+﻿<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:VoiceRecorder.ViewModels"
+             xmlns:models="using:VoiceRecorder.Models"
+             xmlns:enums="clr-namespace:VoiceRecorder.Models.Enums"
+             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="800"
+             x:Class="VoiceRecorder.Views.SettingsView"
+             x:DataType="vm:SettingsViewModel">
+
+    <ScrollViewer>
+        <StackPanel Margin="20" Spacing="20" MaxWidth="600">
+
+            <!-- Header -->
+            <TextBlock Text="Settings"
+                       FontSize="24"
+                       FontWeight="Bold"
+                       Foreground="White"
+                       HorizontalAlignment="Center"
+                       Margin="0,0,0,20" />
+
+            <!-- Output Format Settings -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Output Format"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <!-- Output Format -->
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="File Format"
+                                   Foreground="LightGray" />
+                        <ComboBox ItemsSource="{Binding AvailableOutputFormats}"
+                                  SelectedItem="{Binding OutputFormat}"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTip.Tip="Output file format. MP3 and AAC appear only when Windows has the encoder (not on N editions without the Media Feature Pack)." />
+                        <TextBlock Text="{Binding FormatHint}"
+                                   Foreground="Gray"
+                                   FontSize="11"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <!-- Bitrate (MP3 / AAC only) -->
+                    <StackPanel Spacing="5"
+                                IsVisible="{Binding IsCompressedFormat}">
+                        <TextBlock Text="Bitrate (kbps)"
+                                   Foreground="LightGray" />
+                        <ComboBox ItemsSource="{Binding AvailableBitrates}"
+                                  SelectedItem="{Binding Bitrate}"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTip.Tip="Encoding bitrate. Higher means better quality and larger files." />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Audio Format Settings -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Audio Format"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <!-- Sample Rate -->
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="Sample Rate (Hz)"
+                                   Foreground="LightGray" />
+                        <ComboBox ItemsSource="{Binding AvailableSampleRates}"
+                                  SelectedItem="{Binding SampleRate}"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTip.Tip="Audio sample rate in Hz (1-200 kHz)" />
+                    </StackPanel>
+
+                    <!-- Bits Per Sample -->
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="Bits Per Sample"
+                                   Foreground="LightGray" />
+                        <ComboBox ItemsSource="{Binding AvailableBitsPerSample}"
+                                  SelectedItem="{Binding BitsPerSample}"
+                                  IsEnabled="{Binding !IsCompressedFormat}"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTip.Tip="Audio bit depth (8, 16, 24, or 32 bits)" />
+                    </StackPanel>
+
+                    <!-- Channels -->
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="Channels"
+                                   Foreground="LightGray" />
+                        <ComboBox ItemsSource="{Binding AvailableChannels}"
+                                  SelectedItem="{Binding Channels}"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTip.Tip="Number of audio channels (1=Mono, 2=Stereo)" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Voice Processing -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Voice processing"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding EnableNoiseReduction}"
+                                      ToolTip.Tip="Removes steady background noise (fans, hum, hiss) with the Windows Voice Capture DSP." />
+                        <TextBlock Text="Noise suppression" VerticalAlignment="Center" Foreground="LightGray" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding AutoGainControl}"
+                                      ToolTip.Tip="Keeps the voice at an even loudness with the Windows Voice Capture DSP." />
+                        <TextBlock Text="Automatic gain control" VerticalAlignment="Center" Foreground="LightGray" />
+                    </StackPanel>
+
+                    <TextBlock IsVisible="{Binding UsesVoiceQualityProcessing}"
+                               Text="Noise suppression and AGC process the voice in voice quality (mono, up to 22 kHz) before the output format is applied. Ideal for speech and Bluetooth headsets (which capture at 8–16 kHz anyway); turn them off for music."
+                               Foreground="#F2C23C"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding EnableNoiseGate}"
+                                      ToolTip.Tip="Silences the recording while the input stays below the threshold (pauses between phrases)." />
+                        <TextBlock Text="Noise gate" VerticalAlignment="Center" Foreground="LightGray" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,Auto" IsEnabled="{Binding EnableNoiseGate}">
+                        <Slider Grid.Column="0"
+                                Minimum="-80"
+                                Maximum="-10"
+                                Value="{Binding NoiseGateThreshold}"
+                                TickFrequency="5"
+                                IsSnapToTickEnabled="True"
+                                ToolTip.Tip="Gate threshold. Watch the level meter on the recording page: set it just above the background noise." />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding NoiseGateThresholdText}"
+                                   MinWidth="80"
+                                   Margin="10,0,0,0"
+                                   TextAlignment="Right"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Recording Settings -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Recording"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding KeepMicrophoneArmed}"
+                                      ToolTip.Tip="Keeps the microphone open so recording starts instantly. Recommended for Bluetooth headsets, which otherwise lose the first seconds while switching to hands-free mode. While it is on, Windows shows the microphone as in use and a Bluetooth headset stays in hands-free (lower quality) playback mode." />
+                        <TextBlock Text="Keep microphone ready (instant start)"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="5" IsEnabled="{Binding KeepMicrophoneArmed}">
+                        <TextBlock Text="Pre-roll (ms of audio kept from before Start)"
+                                   Foreground="LightGray" />
+                        <ComboBox ItemsSource="{Binding AvailablePreRollMilliseconds}"
+                                  SelectedItem="{Binding PreRollMilliseconds}"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTip.Tip="Audio captured just before you press Start is added to the beginning of the recording" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- System Audio -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="System audio"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <ComboBox ItemsSource="{Binding SystemAudioOptions}"
+                              SelectedItem="{Binding SystemAudio}"
+                              HorizontalAlignment="Stretch"
+                              ToolTip.Tip="Record what the computer plays (calls, videos) from the default output device" />
+
+                    <TextBlock IsVisible="{Binding IsSystemAudioOn}"
+                               Text="With speakers, wear headphones: otherwise the microphone picks the sound up again and it is recorded twice (echo). Noise suppression, AGC and the noise gate are not applied while system audio is recorded. 'System audio only' still needs a working microphone, which keeps the recording in time but is muted."
+                               Foreground="#F2C23C"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <!-- Tray & Hotkeys -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Tray &amp; hotkeys"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding MinimizeToTrayOnClose}"
+                                      ToolTip.Tip="The window's close button hides the app next to the clock; a recording keeps running. Use Exit in the tray menu to quit." />
+                        <TextBlock Text="Close button hides to the notification area"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding EnableGlobalHotkeys}"
+                                      ToolTip.Tip="The hotkeys work in any app and while the window is hidden" />
+                        <TextBlock Text="Global hotkeys"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" IsEnabled="{Binding EnableGlobalHotkeys}">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Start / stop recording"
+                                   VerticalAlignment="Center" Foreground="LightGray" Margin="0,0,15,8"/>
+                        <TextBox Grid.Row="0" Grid.Column="1" x:Name="StartStopHotkeyBox"
+                                 Text="{Binding StartStopHotkey, Mode=OneWay}"
+                                 IsReadOnly="True" Margin="0,0,0,8"
+                                 PlaceholderText="Click here and press a combination"
+                                 ToolTip.Tip="Click, then press Ctrl, Alt or Win with a key. Backspace or Delete clears it."
+                                 GotFocus="OnHotkeyBoxGotFocus"
+                                 LostFocus="OnHotkeyBoxLostFocus"/>
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Pause / resume recording"
+                                   VerticalAlignment="Center" Foreground="LightGray" Margin="0,0,15,0"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" x:Name="PauseHotkeyBox"
+                                 Text="{Binding PauseResumeHotkey, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 PlaceholderText="Click here and press a combination"
+                                 ToolTip.Tip="Click, then press Ctrl, Alt or Win with a key. Backspace or Delete clears it."
+                                 GotFocus="OnHotkeyBoxGotFocus"
+                                 LostFocus="OnHotkeyBoxLostFocus"/>
+                    </Grid>
+
+                    <TextBlock Text="{Binding HotkeyError}"
+                               IsVisible="{Binding HotkeyError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                               Foreground="#FF8A80" FontSize="12" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Theme Settings -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Appearance"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding IsLightTheme}"
+                                      ToolTip.Tip="Toggle between main and second theme" />
+                        <TextBlock Text="Second Theme"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Action Buttons -->
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Center"
+                        Spacing="10"
+                        Margin="0,10,0,0">
+                <Button Command="{Binding SaveSettingsCommand}"
+                        Content="Save Settings"
+                        Padding="20,10"
+                        ToolTip.Tip="Save current settings" />
+
+                <Button Command="{Binding ResetSettingsCommand}"
+                        Content="Reset to Default"
+                        Padding="20,10"
+                        ToolTip.Tip="Reset all settings to default values" />
+
+                <Button Command="{Binding OpenLogsFolderCommand}"
+                        Content="Open Logs Folder"
+                        Padding="20,10"
+                        ToolTip.Tip="Open the folder with diagnostic logs (attach them when reporting a problem)" />
+            </StackPanel>
+
+            <!-- Filter Compatibility Info -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Audio Filters Compatibility"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <TextBlock TextWrapping="Wrap"
+                               Foreground="LightGray"
+                               FontSize="12">
+                        <Run Text="Audio filters use DMO effects which work best with:" />
+                    </TextBlock>
+
+                    <StackPanel Spacing="8" Margin="10,0,0,0">
+                        <TextBlock Foreground="LightGray" FontSize="12">
+                            <Run Text="• Bits Per Sample: " />
+                            <Run Text="16-bit or 32-bit" FontWeight="SemiBold" Foreground="White" />
+                        </TextBlock>
+                        <TextBlock Foreground="LightGray" FontSize="12">
+                            <Run Text="• Channels: " />
+                            <Run Text="Stereo (2 channels)" FontWeight="SemiBold" Foreground="White" />
+                        </TextBlock>
+                        <TextBlock Foreground="LightGray" FontSize="12">
+                            <Run Text="• Sample Rate: " />
+                            <Run Text="44100 Hz or 48000 Hz" FontWeight="SemiBold" Foreground="White" />
+                        </TextBlock>
+                    </StackPanel>
+
+                    <TextBlock TextWrapping="Wrap"
+                               Foreground="Gray"
+                               FontSize="11"
+                               FontStyle="Italic"
+                               Margin="0,5,0,0"
+                               Text="Note: Using 8-bit or 24-bit with filters will automatically convert audio to 16-bit for processing, then back to your selected format." />
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Information"
+                                   FontWeight="SemiBold"
+                                   Foreground="White" />
+                        <TextBlock TextWrapping="Wrap"
+                                   Foreground="LightGray"
+                                   FontSize="12">
+                            <Run Text="• 44100 Hz is standard CD quality, 48000 Hz is video/broadcast standard" />
+                            <LineBreak />
+                            <Run Text="• 16-bit is recommended for most recordings" />
+                            <LineBreak />
+                            <Run Text="• Mono (1 channel) halves file size compared to Stereo" />
+                            <LineBreak />
+                            <Run Text="• Changes will apply to new recordings" />
+                        </TextBlock>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
