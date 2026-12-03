@@ -14,10 +14,17 @@ using VoiceRecorder.Utils;
 namespace VoiceRecorder.ViewModels;
 
 /// <summary>Settings page. Page-scoped; edits apply only on "Save".</summary>
-internal sealed class SettingsViewModel : ViewModelBase
+internal sealed class SettingsViewModel : ViewModelBase, IDisposable
 {
     private readonly ISettingsService _settingsService;
     private readonly IThemeService _themeService;
+    private readonly IGlobalHotkeyService _hotkeys;
+    private bool _minimizeToTrayOnClose;
+    private bool _enableGlobalHotkeys;
+    private string _startStopHotkey = string.Empty;
+    private string _pauseResumeHotkey = string.Empty;
+    private string _hotkeyError = string.Empty;
+    private bool _isCapturingHotkey;
     private readonly AppPaths _appPaths;
     private readonly ILogger<SettingsViewModel> _logger;
     private int _sampleRate;
@@ -180,6 +187,91 @@ internal sealed class SettingsViewModel : ViewModelBase
     public string NoiseGateThresholdText =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{NoiseGateThreshold:0} dBFS");
 
+    /// <summary>The close button hides the window to the notification area instead of exiting.</summary>
+    public bool MinimizeToTrayOnClose
+    {
+        get => _minimizeToTrayOnClose;
+        set => this.RaiseAndSetIfChanged(ref _minimizeToTrayOnClose, value);
+    }
+
+    public bool EnableGlobalHotkeys
+    {
+        get => _enableGlobalHotkeys;
+        set => this.RaiseAndSetIfChanged(ref _enableGlobalHotkeys, value);
+    }
+
+    /// <summary>Start/stop hotkey text ("Ctrl+Alt+R"), empty for none.</summary>
+    public string StartStopHotkey
+    {
+        get => _startStopHotkey;
+        private set => this.RaiseAndSetIfChanged(ref _startStopHotkey, value);
+    }
+
+    /// <summary>Pause/resume hotkey text, empty for none.</summary>
+    public string PauseResumeHotkey
+    {
+        get => _pauseResumeHotkey;
+        private set => this.RaiseAndSetIfChanged(ref _pauseResumeHotkey, value);
+    }
+
+    /// <summary>Why the hotkeys cannot be saved as they are, or empty.</summary>
+    public string HotkeyError
+    {
+        get => _hotkeyError;
+        private set => this.RaiseAndSetIfChanged(ref _hotkeyError, value);
+    }
+
+    /// <summary>
+    /// The user focused a hotkey box: release the global hotkeys so pressing the current combination
+    /// reaches the box instead of starting a recording.
+    /// </summary>
+    public void BeginHotkeyCapture()
+    {
+        if (!_isCapturingHotkey)
+        {
+            _isCapturingHotkey = true;
+            _hotkeys.Suspend();
+        }
+    }
+
+    public void EndHotkeyCapture()
+    {
+        if (_isCapturingHotkey)
+        {
+            _isCapturingHotkey = false;
+            _hotkeys.Resume();
+        }
+    }
+
+    /// <summary>Sets (or with <c>null</c> clears) the hotkey of <paramref name="action"/>; saved with the other settings.</summary>
+    public void SetHotkey(HotkeyAction action, HotkeyGesture? gesture)
+    {
+        string text = gesture?.ToString() ?? string.Empty;
+        if (action == HotkeyAction.StartStopRecording)
+        {
+            StartStopHotkey = text;
+        }
+        else
+        {
+            PauseResumeHotkey = text;
+        }
+
+        HotkeyError = ValidateHotkeys() ?? string.Empty;
+    }
+
+    private string? ValidateHotkeys()
+    {
+        string? error = HotkeyGesture.Validate(StartStopHotkey) ?? HotkeyGesture.Validate(PauseResumeHotkey);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        return StartStopHotkey.Length != 0 && string.Equals(StartStopHotkey, PauseResumeHotkey, StringComparison.OrdinalIgnoreCase)
+            ? "Start/stop and pause/resume need different hotkeys."
+            : null;
+    }
+
     public ICommand SaveSettingsCommand { get; }
     public ICommand ResetSettingsCommand { get; }
     public ICommand OpenLogsFolderCommand { get; }
@@ -189,11 +281,13 @@ internal sealed class SettingsViewModel : ViewModelBase
     public SettingsViewModel(
         ISettingsService settingsService,
         IThemeService themeService,
+        IGlobalHotkeyService hotkeys,
         AppPaths appPaths,
         ILogger<SettingsViewModel> logger)
     {
         _settingsService = settingsService;
         _themeService = themeService;
+        _hotkeys = hotkeys;
         _appPaths = appPaths;
         _logger = logger;
 
@@ -230,6 +324,11 @@ internal sealed class SettingsViewModel : ViewModelBase
         AutoGainControl = settings.AutoGainControl;
         EnableNoiseGate = settings.EnableNoiseGate;
         NoiseGateThreshold = settings.NoiseGateThreshold;
+        MinimizeToTrayOnClose = settings.MinimizeToTrayOnClose;
+        EnableGlobalHotkeys = settings.EnableGlobalHotkeys;
+        StartStopHotkey = settings.StartStopHotkey;
+        PauseResumeHotkey = settings.PauseResumeHotkey;
+        HotkeyError = ValidateHotkeys() ?? string.Empty;
 
         // A format whose encoder is missing on this machine (e.g. settings copied from another PC) falls back to WAV.
         var format = AvailableOutputFormats.Contains(settings.OutputFormat) ? settings.OutputFormat : OutputFormat.Wav;
@@ -319,6 +418,17 @@ internal sealed class SettingsViewModel : ViewModelBase
         settings.AutoGainControl = AutoGainControl;
         settings.EnableNoiseGate = EnableNoiseGate;
         settings.NoiseGateThreshold = NoiseGateThreshold;
+        settings.MinimizeToTrayOnClose = MinimizeToTrayOnClose;
+        settings.EnableGlobalHotkeys = EnableGlobalHotkeys;
+        settings.StartStopHotkey = StartStopHotkey;
+        settings.PauseResumeHotkey = PauseResumeHotkey;
+
+        if (ValidateHotkeys() is { } hotkeyError)
+        {
+            HotkeyError = hotkeyError;
+            UpdateStatus(hotkeyError);
+            return;
+        }
 
         if (!settings.IsValid())
         {
@@ -360,4 +470,7 @@ internal sealed class SettingsViewModel : ViewModelBase
         StatusMessage = message;
         StatusChanged?.Invoke(this, new StatusChangedEventArgs(message));
     }
+
+    /// <summary>Leaving the page while a hotkey box has the focus must not leave the hotkeys released.</summary>
+    public void Dispose() => EndHotkeyCapture();
 }

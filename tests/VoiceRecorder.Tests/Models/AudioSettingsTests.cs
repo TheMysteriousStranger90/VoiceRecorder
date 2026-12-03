@@ -168,6 +168,23 @@ public sealed class AudioSettingsTests
     }
 
     [Theory]
+    [InlineData("", true)]
+    [InlineData("Ctrl+Alt+F9", true)]
+    [InlineData("Shift+R", false)]
+    [InlineData("Ctrl+Nope", false)]
+    public void IsValid_ForStoredHotkey_AcceptsEmptyOrValidGesture(string hotkey, bool expected)
+    {
+        // Arrange
+        var settings = new AudioSettings { PauseResumeHotkey = hotkey };
+
+        // Act
+        var isValid = settings.IsValid();
+
+        // Assert
+        Assert.Equal(expected, isValid);
+    }
+
+    [Theory]
     [InlineData(63, false)]
     [InlineData(64, true)]
     [InlineData(320, true)]

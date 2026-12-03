@@ -14,6 +14,7 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly ISettingsService _settingsService;
     private readonly IPageFactory _pageFactory;
     private readonly RecordingViewModel _recordingViewModel;
+    private readonly TrayViewModel _trayViewModel;
     private readonly ILogger<MainWindowViewModel> _logger;
     private readonly SerialDisposable _statusSubscription = new();
 
@@ -38,7 +39,7 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
     public ICommand ShowFileExplorerCommand { get; }
     public ICommand ShowSettingsCommand { get; }
 
-    /// <summary>Loads devices and arms the microphone; executed by the window once it is shown.</summary>
+    /// <summary>Registers the global hotkeys, loads devices and arms the microphone; executed by the window once it is shown.</summary>
     public ICommand InitializeCommand { get; }
 
     public MainWindowViewModel(
@@ -46,12 +47,14 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
         ISettingsService settingsService,
         IPageFactory pageFactory,
         RecordingViewModel recordingViewModel,
+        TrayViewModel trayViewModel,
         ILogger<MainWindowViewModel> logger)
     {
         _themeService = themeService;
         _settingsService = settingsService;
         _pageFactory = pageFactory;
         _recordingViewModel = recordingViewModel;
+        _trayViewModel = trayViewModel;
         _logger = logger;
 
         _themeService.SetTheme(_settingsService.LoadSettings().Theme);
@@ -59,12 +62,21 @@ internal sealed class MainWindowViewModel : ViewModelBase, IDisposable
         ShowRecordingViewCommand = ReactiveCommand.Create(ShowRecordingView);
         ShowFileExplorerCommand = ReactiveCommand.Create(ShowPage<FileExplorerViewModel>);
         ShowSettingsCommand = ReactiveCommand.Create(ShowPage<SettingsViewModel>);
-        InitializeCommand = ReactiveCommand.CreateFromTask(_recordingViewModel.InitializeAsync);
+        InitializeCommand = ReactiveCommand.CreateFromTask(InitializeAsync);
 
         _currentView = _recordingViewModel;
         UpdateStatusSubscription(_currentView);
     }
 
+
+    /// <summary>Whether the close button hides the window to the notification area (setting, default on).</summary>
+    public bool MinimizeToTrayOnClose => _trayViewModel.MinimizeToTrayOnClose;
+
+    private Task InitializeAsync()
+    {
+        _trayViewModel.ApplyHotkeys();
+        return _recordingViewModel.InitializeAsync();
+    }
 
     /// <summary>The recording page is a singleton, so an active recording survives navigation.</summary>
     private void ShowRecordingView()

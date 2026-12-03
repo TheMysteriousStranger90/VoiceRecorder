@@ -182,6 +182,59 @@
                 </StackPanel>
             </Border>
 
+            <!-- Tray & Hotkeys -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="Tray &amp; hotkeys"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding MinimizeToTrayOnClose}"
+                                      ToolTip.Tip="The window's close button hides the app next to the clock; a recording keeps running. Use Exit in the tray menu to quit." />
+                        <TextBlock Text="Close button hides to the notification area"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <ToggleSwitch IsChecked="{Binding EnableGlobalHotkeys}"
+                                      ToolTip.Tip="The hotkeys work in any app and while the window is hidden" />
+                        <TextBlock Text="Global hotkeys"
+                                   VerticalAlignment="Center"
+                                   Foreground="LightGray" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" IsEnabled="{Binding EnableGlobalHotkeys}">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Start / stop recording"
+                                   VerticalAlignment="Center" Foreground="LightGray" Margin="0,0,15,8"/>
+                        <TextBox Grid.Row="0" Grid.Column="1" x:Name="StartStopHotkeyBox"
+                                 Text="{Binding StartStopHotkey, Mode=OneWay}"
+                                 IsReadOnly="True" Margin="0,0,0,8"
+                                 PlaceholderText="Click here and press a combination"
+                                 ToolTip.Tip="Click, then press Ctrl, Alt or Win with a key. Backspace or Delete clears it."
+                                 GotFocus="OnHotkeyBoxGotFocus"
+                                 LostFocus="OnHotkeyBoxLostFocus"/>
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Pause / resume recording"
+                                   VerticalAlignment="Center" Foreground="LightGray" Margin="0,0,15,0"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" x:Name="PauseHotkeyBox"
+                                 Text="{Binding PauseResumeHotkey, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 PlaceholderText="Click here and press a combination"
+                                 ToolTip.Tip="Click, then press Ctrl, Alt or Win with a key. Backspace or Delete clears it."
+                                 GotFocus="OnHotkeyBoxGotFocus"
+                                 LostFocus="OnHotkeyBoxLostFocus"/>
+                    </Grid>
+
+                    <TextBlock Text="{Binding HotkeyError}"
+                               IsVisible="{Binding HotkeyError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                               Foreground="#FF8A80" FontSize="12" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
             <!-- Theme Settings -->
             <Border Background="#303040"
                     CornerRadius="8"

@@ -1,5 +1,4 @@
-﻿using System.ComponentModel;
-using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics.CodeAnalysis;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Markup.Xaml.Styling;
@@ -26,6 +25,7 @@ public partial class MainWindow : Window
         Source = new Uri("avares://AzioVoiceRecorder/Styles/SecondTheme.axaml")
     };
     private readonly ILogger? _logger;
+    private readonly IGlobalHotkeyService? _hotkeys;
     private bool _isClosing;
 
     /// <summary>Used by the XAML runtime loader and the designer.</summary>
@@ -34,10 +34,15 @@ public partial class MainWindow : Window
         InitializeComponent();
     }
 
-    internal MainWindow(MainWindowViewModel viewModel, IThemeService themeService, ILogger<MainWindow> logger)
+    internal MainWindow(
+        MainWindowViewModel viewModel,
+        IThemeService themeService,
+        IGlobalHotkeyService hotkeys,
+        ILogger<MainWindow> logger)
         : this()
     {
         _themeService = themeService;
+        _hotkeys = hotkeys;
         _logger = logger;
         DataContext = viewModel;
 
@@ -47,10 +52,12 @@ public partial class MainWindow : Window
         ApplyTheme(_themeService.CurrentTheme);
     }
 
-    // View lifecycle → view model: the microphone is armed once the window is on screen.
+    // View lifecycle → view model: the microphone is armed once the window is on screen. The window
+    // handle exists from here on, so this is also where global hotkeys get their target window.
     private void OnWindowOpened(object? sender, EventArgs e)
     {
         Opened -= OnWindowOpened;
+        _hotkeys?.Attach(this);
 
         if (DataContext is MainWindowViewModel viewModel)
         {
@@ -81,12 +88,21 @@ public partial class MainWindow : Window
         }
     }
 
-    // Event handler: async void is the only option here. The first Closing is cancelled so the
-    // view model can stop recording/playback, then the window closes itself.
-    private async void OnWindowClosing(object? sender, CancelEventArgs e)
+    // Event handler: async void is the only option here. The close button hides the window to the
+    // notification area when the setting asks for it (a recording keeps running). Otherwise the first
+    // Closing is cancelled so the view model can stop recording/playback, then the window closes itself.
+    private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_isClosing || DataContext is not MainWindowViewModel viewModel)
         {
+            return;
+        }
+
+        if (e.CloseReason == WindowCloseReason.WindowClosing && !e.IsProgrammatic && viewModel.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            Hide();
+            _logger?.WindowHiddenToTray();
             return;
         }
 

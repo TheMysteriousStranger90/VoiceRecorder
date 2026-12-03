@@ -1,6 +1,9 @@
-﻿using Microsoft.Extensions.Logging.Abstractions;
+﻿using Avalonia.Controls;
+using Microsoft.Extensions.Logging.Abstractions;
+using VoiceRecorder.Interfaces;
 using VoiceRecorder.Models;
 using VoiceRecorder.Models.Enums;
+using VoiceRecorder.Models.Events;
 using VoiceRecorder.Services;
 using VoiceRecorder.ViewModels;
 
@@ -11,6 +14,7 @@ public sealed class SettingsViewModelTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("VoiceRecorderTests_");
     private readonly SettingsService _settingsService;
     private readonly AppPaths _paths;
+    private readonly RecordingHotkeys _hotkeys = new();
 
     public SettingsViewModelTests()
     {
@@ -24,7 +28,7 @@ public sealed class SettingsViewModelTests : IDisposable
         // Arrange
         Assert.SkipUnless(AudioEncoders.IsEncoderAvailable(OutputFormat.Aac), "No AAC encoder on this machine.");
         _settingsService.SaveSettings(new AudioSettings { SampleRate = 22050, BitsPerSample = 24 });
-        var viewModel = CreateViewModel();
+        using var viewModel = CreateViewModel();
 
         // Act
         viewModel.OutputFormat = OutputFormat.Aac;
@@ -47,7 +51,7 @@ public sealed class SettingsViewModelTests : IDisposable
         {
             OutputFormat = OutputFormat.Mp3, SampleRate = 44100, Channels = 2, Mp3Bitrate = 320
         });
-        var viewModel = CreateViewModel();
+        using var viewModel = CreateViewModel();
 
         // Act
         viewModel.Channels = 1;
@@ -63,7 +67,7 @@ public sealed class SettingsViewModelTests : IDisposable
         // Arrange
         Assert.SkipUnless(AudioEncoders.IsEncoderAvailable(OutputFormat.Mp3), "No MP3 encoder on this machine.");
         _settingsService.SaveSettings(new AudioSettings { EnableNoiseReduction = true, SampleRate = 96000 });
-        var viewModel = CreateViewModel();
+        using var viewModel = CreateViewModel();
         viewModel.OutputFormat = OutputFormat.Mp3;
         viewModel.Bitrate = 256;
 
@@ -84,7 +88,7 @@ public sealed class SettingsViewModelTests : IDisposable
     {
         // Arrange
         Assert.SkipUnless(AudioEncoders.IsEncoderAvailable(OutputFormat.Mp3), "No MP3 encoder on this machine.");
-        var viewModel = CreateViewModel();
+        using var viewModel = CreateViewModel();
         viewModel.OutputFormat = OutputFormat.Mp3;
 
         // Act
@@ -97,11 +101,107 @@ public sealed class SettingsViewModelTests : IDisposable
         Assert.False(viewModel.IsCompressedFormat);
     }
 
+    [Fact]
+    public void Constructor_LoadsTrayAndHotkeyDefaults()
+    {
+        // Act
+        using var viewModel = CreateViewModel();
+
+        // Assert
+        Assert.True(viewModel.MinimizeToTrayOnClose);
+        Assert.True(viewModel.EnableGlobalHotkeys);
+        Assert.Equal("Ctrl+Alt+R", viewModel.StartStopHotkey);
+        Assert.Equal("Ctrl+Alt+P", viewModel.PauseResumeHotkey);
+        Assert.Empty(viewModel.HotkeyError);
+    }
+
+    [Fact]
+    public void SaveSettingsCommand_WithNewHotkeyAndTraySetting_PersistsThem()
+    {
+        // Arrange
+        using var viewModel = CreateViewModel();
+        viewModel.SetHotkey(HotkeyAction.StartStopRecording, HotkeyGesture.TryCreate(HotkeyModifiers.Control | HotkeyModifiers.Shift, "F9"));
+        viewModel.SetHotkey(HotkeyAction.PauseResumeRecording, null);
+        viewModel.MinimizeToTrayOnClose = false;
+
+        // Act
+        viewModel.SaveSettingsCommand.Execute(null);
+
+        // Assert
+        var saved = _settingsService.LoadSettings();
+        Assert.Equal("Ctrl+Shift+F9", saved.StartStopHotkey);
+        Assert.Empty(saved.PauseResumeHotkey);
+        Assert.False(saved.MinimizeToTrayOnClose);
+    }
+
+    [Fact]
+    public void SetHotkey_SameCombinationForBothActions_ReportsErrorAndSaveKeepsOldValues()
+    {
+        // Arrange
+        using var viewModel = CreateViewModel();
+
+        // Act
+        viewModel.SetHotkey(HotkeyAction.PauseResumeRecording, HotkeyGesture.DefaultStartStop);
+        viewModel.SaveSettingsCommand.Execute(null);
+
+        // Assert
+        Assert.NotEmpty(viewModel.HotkeyError);
+        Assert.Equal("Ctrl+Alt+P", _settingsService.LoadSettings().PauseResumeHotkey);
+    }
+
+    [Fact]
+    public void BeginHotkeyCapture_ReleasesHotkeysUntilCaptureEndsOrPageCloses()
+    {
+        // Arrange
+        using var viewModel = CreateViewModel();
+
+        // Act
+        viewModel.BeginHotkeyCapture();
+        viewModel.BeginHotkeyCapture();
+        int suspendedWhileEditing = _hotkeys.Suspended;
+        viewModel.Dispose();
+
+        // Assert
+        Assert.Equal(1, suspendedWhileEditing);
+        Assert.Equal(1, _hotkeys.Resumed);
+    }
+
     private SettingsViewModel CreateViewModel() =>
-        new(_settingsService, new ThemeService(), _paths, NullLogger<SettingsViewModel>.Instance);
+        new(_settingsService, new ThemeService(), _hotkeys, _paths, NullLogger<SettingsViewModel>.Instance);
 
     public void Dispose()
     {
+        _hotkeys.Dispose();
         _root.Delete(recursive: true);
+    }
+
+    /// <summary>Global hotkeys are a Win32 boundary (they need a real window); this records what the page asks for.</summary>
+    private sealed class RecordingHotkeys : IGlobalHotkeyService
+    {
+        public int Suspended { get; private set; }
+
+        public int Resumed { get; private set; }
+
+        public event EventHandler<HotkeyPressedEventArgs>? HotkeyPressed
+        {
+            add { }
+            remove { }
+        }
+
+        public IReadOnlyList<HotkeyAction> Attach(TopLevel window) => [];
+
+        public IReadOnlyList<HotkeyAction> Apply(IReadOnlyDictionary<HotkeyAction, HotkeyGesture> hotkeys) => [];
+
+        public void Suspend() => Suspended++;
+
+        public IReadOnlyList<HotkeyAction> Resume()
+        {
+            Resumed++;
+            return [];
+        }
+
+        public void Dispose()
+        {
+        }
     }
 }

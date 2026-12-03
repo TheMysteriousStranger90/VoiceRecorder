@@ -61,6 +61,18 @@ public sealed class AudioSettings
     /// <summary>Playback speed of the Files page (pitch is preserved).</summary>
     public double PlaybackSpeed { get; set; } = 1.0;
 
+    /// <summary>The window's close button hides the app to the notification area instead of exiting.</summary>
+    public bool MinimizeToTrayOnClose { get; set; } = true;
+
+    /// <summary>System-wide hotkeys that work while another app is focused or the window is hidden.</summary>
+    public bool EnableGlobalHotkeys { get; set; } = true;
+
+    /// <summary>Start/stop recording hotkey, e.g. "Ctrl+Alt+R"; empty for none (see <see cref="HotkeyGesture"/>).</summary>
+    public string StartStopHotkey { get; set; } = HotkeyGesture.DefaultStartStop.ToString();
+
+    /// <summary>Pause/resume recording hotkey; empty for none.</summary>
+    public string PauseResumeHotkey { get; set; } = HotkeyGesture.DefaultPauseResume.ToString();
+
     /// <summary>Bitrate (kbps) for the selected compressed format, or 0 for WAV.</summary>
     public int BitrateKbpsForOutput => OutputFormat switch
     {
@@ -78,7 +90,9 @@ public sealed class AudioSettings
                            AudioFormatRules.IsBitrateSupported(OutputFormat.Aac, AacBitrate) &&
                            PreRollMilliseconds >= 0 && PreRollMilliseconds <= MaxPreRollMilliseconds &&
                            NoiseGateThreshold >= MinNoiseGateThresholdDb && NoiseGateThreshold <= MaxNoiseGateThresholdDb &&
-                           PlaybackSpeed >= MinPlaybackSpeed && PlaybackSpeed <= MaxPlaybackSpeed;
+                           PlaybackSpeed >= MinPlaybackSpeed && PlaybackSpeed <= MaxPlaybackSpeed &&
+                           HotkeyGesture.Validate(StartStopHotkey) is null &&
+                           HotkeyGesture.Validate(PauseResumeHotkey) is null;
 
         // Compressed formats are limited to what the Media Foundation encoders accept
         // (for MP3 the usable bitrate range also depends on mono/stereo).

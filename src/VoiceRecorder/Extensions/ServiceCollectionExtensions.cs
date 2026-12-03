@@ -36,6 +36,8 @@ internal static class ServiceCollectionExtensions
         services.AddSingleton<IAudioExportService, AudioExportService>();
         services.AddSingleton<IRecordingLibrary, RecordingLibrary>();
         services.AddSingleton<IFileDialogService, AvaloniaFileDialogService>();
+        services.AddSingleton<IShellService, AvaloniaShellService>();
+        services.AddSingleton<IGlobalHotkeyService, GlobalHotkeyService>();
 
         services.AddSingleton<IThemeService, ThemeService>();
         services.AddSingleton<ISettingsService, SettingsService>();
@@ -49,6 +51,7 @@ internal static class ServiceCollectionExtensions
     {
         services.AddSingleton<MainWindowViewModel>();
         services.AddSingleton<RecordingViewModel>();
+        services.AddSingleton<TrayViewModel>();
 
         services.AddScoped<FileExplorerViewModel>();
         services.AddScoped<SettingsViewModel>();
@@ -63,7 +66,13 @@ internal static class ServiceCollectionExtensions
         services.AddSingleton(sp => new MainWindow(
             sp.GetRequiredService<MainWindowViewModel>(),
             sp.GetRequiredService<IThemeService>(),
+            sp.GetRequiredService<IGlobalHotkeyService>(),
             sp.GetRequiredService<ILogger<MainWindow>>()));
+
+        // The notification-area icon; resolved by App once Avalonia is running.
+        services.AddSingleton(sp => new TrayIconHost(
+            Avalonia.Application.Current ?? throw new InvalidOperationException("Avalonia is not running."),
+            sp.GetRequiredService<TrayViewModel>()));
 
         return services;
     }

@@ -176,6 +176,10 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal(48000, settings.SampleRate);
         Assert.Equal(1.0, settings.PlaybackSpeed);
         Assert.Null(settings.PlaybackDeviceId);
+        Assert.True(settings.MinimizeToTrayOnClose);
+        Assert.True(settings.EnableGlobalHotkeys);
+        Assert.Equal("Ctrl+Alt+R", settings.StartStopHotkey);
+        Assert.Equal("Ctrl+Alt+P", settings.PauseResumeHotkey);
     }
 
     public void Dispose()
