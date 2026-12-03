@@ -16,8 +16,8 @@
     <Style Selector="controls|AudioVisualizerControl">
         <Setter Property="Template">
             <ControlTemplate>
+                <!-- Background is painted by the control under the bars; this border only draws the outline. -->
                 <Border
-                    Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}"
                     CornerRadius="{TemplateBinding CornerRadius}">

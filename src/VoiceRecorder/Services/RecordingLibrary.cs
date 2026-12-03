@@ -16,6 +16,9 @@ internal sealed class RecordingLibrary(AppPaths paths, ILogger<RecordingLibrary>
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
+
+        // Names and notes stay readable (Cyrillic etc. instead of \uXXXX); the file is local, not HTML.
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         ReadCommentHandling = JsonCommentHandling.Skip,

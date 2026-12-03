@@ -495,7 +495,9 @@ internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecor
                     var chunk = _readBuffer.AsSpan(0, aligned);
                     _router.Route(chunk);
 
-                    samples = AudioSampleConverter.ToFloatSamples(chunk, format.BitsPerSample, isFloat);
+                    // With system audio the meters show the mix that goes into the file, not the bare microphone.
+                    samples = _session?.TakeMixedSamples()
+                              ?? AudioSampleConverter.ToFloatSamples(chunk, format.BitsPerSample, isFloat);
                     UpdateLevels(samples);
                 }
             }
@@ -553,16 +555,17 @@ internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecor
         }
 
         float peak = 0f;
-        float sum = 0f;
+        double sumOfSquares = 0;
         foreach (float sample in samples)
         {
-            float abs = Math.Abs(sample);
-            peak = Math.Max(peak, abs);
-            sum += abs;
+            peak = Math.Max(peak, Math.Abs(sample));
+            sumOfSquares += sample * sample;
         }
 
+        // The meter bar is an RMS level (what dBFS meters show): a full-scale sine reads −3 dBFS.
+        float rms = (float)Math.Sqrt(sumOfSquares / samples.Length);
         _peakLevel = Math.Max(peak, _peakLevel * 0.95f);
-        _averageLevel = (_averageLevel * 0.9f) + (sum / samples.Length * 0.1f);
+        _averageLevel = (_averageLevel * 0.9f) + (rms * 0.1f);
     }
 
     /// <summary>

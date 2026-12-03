@@ -40,6 +40,21 @@ public sealed class RecordingLibraryTests : IDisposable
     }
 
     [Fact]
+    public async Task SetNoteAsync_WithCyrillicText_StoresItReadablyInTheFile()
+    {
+        // Arrange
+        const string relativePath = @"Микрофон\запись.wav";
+
+        // Act
+        await _library.SetNoteAsync(relativePath, "Звонок клиенту", Ct);
+
+        // Assert
+        string json = await File.ReadAllTextAsync(_paths.LibraryFilePath, Ct);
+        Assert.Contains("Звонок клиенту", json, StringComparison.Ordinal);
+        Assert.Contains("запись.wav", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SetNoteAsync_WithBlankNote_RemovesTheNote()
     {
         // Arrange

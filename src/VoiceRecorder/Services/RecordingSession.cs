@@ -33,6 +33,7 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
     private readonly bool _captureIsFloat;
     private readonly SystemAudioMixer? _mixer;
     private readonly SystemAudioCapture? _systemAudio;
+    private float[]? _lastMixed;
     private long _bytesWritten;
     private bool _disposed;
 
@@ -166,6 +167,18 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
         float[] samples = AudioSampleConverter.ToFloatSamples(data, _captureFormat.BitsPerSample, _captureIsFloat);
         _mixer.MixInto(samples);
         WriteInput(MemoryMarshal.AsBytes(samples.AsSpan()));
+        _lastMixed = samples;
+    }
+
+    /// <summary>
+    /// The last block as mixed into the file (system audio on), for the level meter and visualizer;
+    /// <c>null</c> when nothing was mixed since the previous call. Capture thread only.
+    /// </summary>
+    public float[]? TakeMixedSamples()
+    {
+        var samples = _lastMixed;
+        _lastMixed = null;
+        return samples;
     }
 
     private void WriteInput(ReadOnlySpan<byte> data)

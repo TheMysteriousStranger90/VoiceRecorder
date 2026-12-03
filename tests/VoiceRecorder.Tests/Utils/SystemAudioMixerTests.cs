@@ -85,11 +85,28 @@ public sealed class SystemAudioMixerTests
         mixer.Push(Constant(10, 0.4f), 1); // Less than the cushion: wait for more.
         mixer.MixInto(second);
 
-        // Assert
-        Assert.All(first.AsSpan(0, SystemAudioMixer.PrimeMilliseconds).ToArray(), s => Assert.Equal(0.4f, s));
-        Assert.All(first.AsSpan(SystemAudioMixer.PrimeMilliseconds).ToArray(), s => Assert.Equal(0f, s));
+        // Assert: the available audio is the newest, so it sits at the end of the block.
+        Assert.All(first.AsSpan(0, 20).ToArray(), s => Assert.Equal(0f, s));
+        Assert.All(first.AsSpan(20).ToArray(), s => Assert.Equal(0.4f, s));
         Assert.All(second, s => Assert.Equal(0f, s));
         Assert.Equal(10, mixer.BufferedFrames);
+    }
+
+    [Fact]
+    public void MixInto_PreRollBlock_PutsTheSystemAudioCapturedSoFarAtItsEnd()
+    {
+        // Arrange: 1 s of past microphone audio is mixed when recording starts; only 100 ms of
+        // system audio exists by then, captured in the last 100 ms.
+        var mixer = new SystemAudioMixer(SampleRate, 1, microphoneGain: 0f, systemGain: 1f);
+        mixer.Push(Constant(100, 0.5f), 1);
+        var preRoll = new float[1000];
+
+        // Act
+        mixer.MixInto(preRoll);
+
+        // Assert
+        Assert.All(preRoll.AsSpan(0, 900).ToArray(), s => Assert.Equal(0f, s));
+        Assert.All(preRoll.AsSpan(900).ToArray(), s => Assert.Equal(0.5f, s));
     }
 
     [Fact]

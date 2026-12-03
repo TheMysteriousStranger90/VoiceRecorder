@@ -7,7 +7,7 @@ using VoiceRecorder.Utils;
 namespace VoiceRecorder.Controls;
 
 /// <summary>
-/// Horizontal input meter on a dBFS scale (−60…0): the bar shows the average level, a thin marker the
+/// Horizontal input meter on a dBFS scale (−60…0): the bar shows the RMS level, a thin marker the
 /// peak. Zones: green below −12 dBFS, yellow up to −3 dBFS, red above. Redraws only when a value changes.
 /// </summary>
 internal sealed class LevelMeterControl : Control
@@ -32,7 +32,7 @@ internal sealed class LevelMeterControl : Control
         AffectsRender<LevelMeterControl>(LevelProperty, PeakProperty);
     }
 
-    /// <summary>Average (linear) amplitude in [0, 1].</summary>
+    /// <summary>RMS (linear) amplitude in [0, 1].</summary>
     public double Level
     {
         get => GetValue(LevelProperty);

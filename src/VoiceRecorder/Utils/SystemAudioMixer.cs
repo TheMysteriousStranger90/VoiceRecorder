@@ -116,7 +116,15 @@ internal sealed class SystemAudioMixer
 
         var system = _scratch.AsSpan(0, samples);
         int taken = Take(system);
-        system[taken..].Clear();
+
+        // What the FIFO holds is the most recent system audio, so it belongs at the end of the block. This
+        // matters for the pre-roll: that long block of past microphone audio is mixed when recording starts,
+        // and the little system audio captured so far must land at its end, not a second too early.
+        if (taken < samples)
+        {
+            system[..taken].CopyTo(system[(samples - taken)..]);
+            system[..(samples - taken)].Clear();
+        }
 
         for (int i = 0; i < samples; i++)
         {
