@@ -43,6 +43,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
 
     private IDisposable? _timerSubscription;
     private string? _activeDeviceId;
+    private CaptureOptions? _appliedCaptureOptions;
     private bool _isUpdatingDeviceList;
 
     private string _timerText = "00:00:00";
@@ -333,6 +334,7 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
             await _recorder.SetDeviceAsync(device, options).ConfigureAwait(true);
 
             _activeDeviceId = deviceId;
+            _appliedCaptureOptions = options;
             IsMicrophoneLive = _recorder.IsArmed;
             StatusMessage = _recorder.IsArmed ? "Microphone ready" : "Ready to record";
         }
@@ -545,11 +547,20 @@ internal sealed class RecordingViewModel : ViewModelBase, IDisposable
         _deviceListChanges.OnNext(Unit.Default);
     }
 
-    /// <summary>"Keep microphone ready" or the pre-roll length may have changed: re-open the device.</summary>
+    /// <summary>
+    /// "Keep microphone ready" or the pre-roll length may have changed: re-open the device. Saves that
+    /// leave the capture options alone (playback speed, output device, theme) keep the microphone as it is.
+    /// </summary>
     private void OnSettingsSaved(object? sender, EventArgs e)
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (_activeDeviceId is not null
+                && CaptureOptions.FromSettings(_settingsService.LoadSettings()) == _appliedCaptureOptions)
+            {
+                return;
+            }
+
             if (SelectedDeviceInfo is { } device)
             {
                 _activeDeviceId = null;

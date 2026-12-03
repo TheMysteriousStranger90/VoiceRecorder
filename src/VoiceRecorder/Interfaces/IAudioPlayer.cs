@@ -9,6 +9,12 @@ namespace VoiceRecorder.Interfaces;
 public interface IAudioPlayer : IDisposable
 {
     float Volume { get; set; }
+
+    /// <summary>Playback speed (0.5–2.0) without a change of pitch; applies immediately.</summary>
+    double PlaybackSpeed { get; set; }
+
+    /// <summary>Core Audio ID of the output device, or <c>null</c> for the Windows default.</summary>
+    string? OutputDeviceId { get; }
     PlaybackState CurrentPlaybackState { get; }
     TimeSpan Position { get; }
     TimeSpan Duration { get; }
@@ -24,4 +30,10 @@ public interface IAudioPlayer : IDisposable
     Task ResumePlaybackAsync(CancellationToken cancellationToken = default);
     Task StopFileAsync(CancellationToken cancellationToken = default);
     Task SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Plays through the device with <paramref name="deviceId"/> (null = Windows default). A running playback
+    /// moves to it at the same position; an unavailable device falls back to the default.
+    /// </summary>
+    Task SetOutputDeviceAsync(string? deviceId, CancellationToken cancellationToken = default);
 }

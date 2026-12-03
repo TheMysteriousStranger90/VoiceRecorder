@@ -10,6 +10,7 @@ using CSCore;
 using CSCore.Codecs;
 using Microsoft.Extensions.Logging;
 using ReactiveUI;
+using VoiceRecorder.Exceptions;
 using VoiceRecorder.Interfaces;
 using VoiceRecorder.Logging;
 using VoiceRecorder.Models;
@@ -36,7 +37,11 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
 
     private static readonly TimeSpan SearchThrottle = TimeSpan.FromMilliseconds(250);
 
+    private static readonly TimeSpan DeviceChangeThrottle = TimeSpan.FromMilliseconds(500);
+
     private readonly IAudioPlayer _player;
+    private readonly IAudioDevice _audioDevice;
+    private readonly ISettingsService _settings;
     private readonly IRecordingLibrary _library;
     private readonly TimeProvider _timeProvider;
     private readonly AppPaths _appPaths;
@@ -55,6 +60,11 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
     private string _filterSummary = string.Empty;
     private AudioFileItem? _selectedFile;
     private string _noteDraft = string.Empty;
+    private PlaybackSpeedOption _selectedSpeed = PlaybackSpeedOption.Normal;
+    private OutputDeviceOption? _selectedOutputDevice = OutputDeviceOption.SystemDefault;
+
+    /// <summary>The user's output choice; kept while that device is disconnected so it is used again on return.</summary>
+    private string? _preferredOutputId;
 
     private CancellationTokenSource? _loadCts;
     private string? _currentPlayingPath;
@@ -233,6 +243,56 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
         _selectedFile is not null
         && !string.Equals(_noteDraft.Trim(), _selectedFile.Note?.Trim() ?? string.Empty, StringComparison.Ordinal);
 
+    public IReadOnlyList<PlaybackSpeedOption> PlaybackSpeeds { get; } = PlaybackSpeedOption.All;
+
+    /// <summary>Playback speed (pitch preserved); applies immediately and is remembered.</summary>
+    public PlaybackSpeedOption? SelectedSpeed
+    {
+        get => _selectedSpeed;
+        set
+        {
+            if (value is null || value == _selectedSpeed)
+            {
+                return;
+            }
+
+            this.RaiseAndSetIfChanged(ref _selectedSpeed, value);
+            _player.PlaybackSpeed = value.Value;
+            SavePlaybackPreferences();
+        }
+    }
+
+    /// <summary><see cref="OutputDeviceOption.SystemDefault"/> followed by the active playback devices.</summary>
+    public ObservableCollection<OutputDeviceOption> OutputDevices { get; } = [OutputDeviceOption.SystemDefault];
+
+    /// <summary>Where recordings are played; a running playback moves to the new device.</summary>
+    public OutputDeviceOption? SelectedOutputDevice
+    {
+        get => _selectedOutputDevice;
+        set
+        {
+            // The ComboBox reports null while the list is rebuilt. Keep it (without acting on it), so the
+            // selection restored afterwards is a real change the binding pushes back to the ComboBox.
+            if (value is null)
+            {
+                this.RaiseAndSetIfChanged(ref _selectedOutputDevice, null);
+                return;
+            }
+
+            if (value == _selectedOutputDevice)
+            {
+                return;
+            }
+
+            this.RaiseAndSetIfChanged(ref _selectedOutputDevice, value);
+            _preferredOutputId = value.Id;
+            SavePlaybackPreferences();
+            SwitchOutputCommand.Execute(value.Id).Subscribe(_ => { }, OnOutputSwitchFailed);
+        }
+    }
+
+    public ReactiveCommand<Unit, Unit> LoadOutputDevicesCommand { get; }
+    public ReactiveCommand<string?, Unit> SwitchOutputCommand { get; }
     public ReactiveCommand<Unit, Unit> SaveNoteCommand { get; }
     public ReactiveCommand<Unit, Unit> ClearFiltersCommand { get; }
     public ReactiveCommand<AudioFileItem, Unit> BeginRenameCommand { get; }
@@ -256,6 +316,8 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
 
     public FileExplorerViewModel(
         IAudioPlayer player,
+        IAudioDevice audioDevice,
+        ISettingsService settings,
         IAudioExportService exportService,
         IFileDialogService fileDialogs,
         IRecordingLibrary library,
@@ -264,6 +326,8 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
         ILogger<FileExplorerViewModel> logger)
     {
         _player = player;
+        _audioDevice = audioDevice;
+        _settings = settings;
         _library = library;
         _timeProvider = timeProvider;
         _appPaths = appPaths;
@@ -292,6 +356,20 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
         CommitRenameCommand = ReactiveCommand.CreateFromTask<AudioFileItem>(CommitRenameAsync);
         CancelRenameCommand = ReactiveCommand.Create<AudioFileItem>(item => item.IsEditing = false);
 
+        LoadOutputDevicesCommand = ReactiveCommand.CreateFromTask(LoadOutputDevicesAsync);
+        SwitchOutputCommand = ReactiveCommand.CreateFromTask<string?>(id => _player.SetOutputDeviceAsync(id));
+
+        // Headphones plugged in or a Bluetooth device connecting: refresh the output list.
+        Observable.Merge(
+                Observable.FromEventPattern<AudioDeviceChangedEventArgs>(
+                    h => _audioDevice.DeviceChanged += h, h => _audioDevice.DeviceChanged -= h),
+                Observable.FromEventPattern<AudioDeviceChangedEventArgs>(
+                    h => _audioDevice.DeviceRemoved += h, h => _audioDevice.DeviceRemoved -= h))
+            .Throttle(DeviceChangeThrottle, RxSchedulers.TaskpoolScheduler)
+            .ObserveOn(RxSchedulers.MainThreadScheduler)
+            .Subscribe(_ => LoadOutputDevicesCommand.Execute().Subscribe(_ => { }, OnOutputSwitchFailed))
+            .DisposeWith(_disposables);
+
         this.WhenAnyValue(vm => vm.SearchText)
             .Skip(1)
             .Throttle(SearchThrottle, RxSchedulers.TaskpoolScheduler)
@@ -310,7 +388,62 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
 
     public void OnActivated()
     {
+        var settings = _settings.LoadSettings();
+        _preferredOutputId = settings.PlaybackDeviceId;
+        _selectedSpeed = PlaybackSpeedOption.Nearest(settings.PlaybackSpeed);
+        this.RaisePropertyChanged(nameof(SelectedSpeed));
+        _player.PlaybackSpeed = _selectedSpeed.Value;
+
         RefreshFilesCommand.Execute().Subscribe().DisposeWith(_disposables);
+        LoadOutputDevicesCommand.Execute().Subscribe(_ => { }, OnOutputSwitchFailed).DisposeWith(_disposables);
+    }
+
+    /// <summary>Lists the playback devices and selects the preferred one (or the system default while it is absent).</summary>
+    private async Task LoadOutputDevicesAsync()
+    {
+        IReadOnlyList<AudioDeviceInfo> devices;
+        try
+        {
+            devices = await _audioDevice.GetPlaybackDevicesAsync().ConfigureAwait(true);
+        }
+        catch (AudioDeviceException ex)
+        {
+            _logger.OutputDevicesLoadFailed(ex);
+            devices = [];
+        }
+
+        var options = devices.Select(d => new OutputDeviceOption(d.Id, d.Name)).ToList();
+        var selected = options.FirstOrDefault(o => o.Id == _preferredOutputId) ?? OutputDeviceOption.SystemDefault;
+
+        OutputDevices.Clear();
+        OutputDevices.Add(OutputDeviceOption.SystemDefault);
+        foreach (var option in options)
+        {
+            OutputDevices.Add(option);
+        }
+
+        _selectedOutputDevice = selected;
+        this.RaisePropertyChanged(nameof(SelectedOutputDevice));
+
+        await _player.SetOutputDeviceAsync(selected.Id).ConfigureAwait(true);
+    }
+
+    private void SavePlaybackPreferences()
+    {
+        var settings = _settings.LoadSettings();
+        settings.PlaybackSpeed = _selectedSpeed.Value;
+        settings.PlaybackDeviceId = _preferredOutputId;
+
+        if (!_settings.SaveSettings(settings))
+        {
+            _logger.PlaybackPreferencesNotSaved();
+        }
+    }
+
+    private void OnOutputSwitchFailed(Exception exception)
+    {
+        _logger.OutputSwitchFailed(exception);
+        UpdateStatus($"Could not switch the output device: {exception.Message}");
     }
 
     private void UpdateStatus(string message)

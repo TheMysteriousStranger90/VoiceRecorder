@@ -32,4 +32,10 @@ internal static partial class AudioPlayerLog
 
     [LoggerMessage(EventId = 4009, Level = LogLevel.Debug, Message = "Progress update skipped")]
     public static partial void ProgressUpdateSkipped(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 4010, Level = LogLevel.Information, Message = "Playback output changed (system default {IsDefault})")]
+    public static partial void OutputDeviceChanged(this ILogger logger, bool isDefault);
+
+    [LoggerMessage(EventId = 4011, Level = LogLevel.Warning, Message = "The selected output device is unavailable; using the system default")]
+    public static partial void OutputDeviceUnavailable(this ILogger logger, Exception exception);
 }

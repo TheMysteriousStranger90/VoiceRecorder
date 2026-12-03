@@ -101,15 +101,21 @@ internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
         }
     }
 
-    public async Task<IReadOnlyList<AudioDeviceInfo>> GetAvailableDevicesWithInfoAsync(
-        CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<AudioDeviceInfo>> GetAvailableDevicesWithInfoAsync(
+        CancellationToken cancellationToken = default) =>
+        ListDevicesAsync(DataFlow.Capture, cancellationToken);
+
+    public Task<IReadOnlyList<AudioDeviceInfo>> GetPlaybackDevicesAsync(CancellationToken cancellationToken = default) =>
+        ListDevicesAsync(DataFlow.Render, cancellationToken);
+
+    private async Task<IReadOnlyList<AudioDeviceInfo>> ListDevicesAsync(DataFlow flow, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         await _deviceLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await Task.Run(EnumerateDevices, cancellationToken).ConfigureAwait(false);
+            return await Task.Run(() => EnumerateDevices(flow), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -117,15 +123,15 @@ internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
         }
     }
 
-    private IReadOnlyList<AudioDeviceInfo> EnumerateDevices()
+    private List<AudioDeviceInfo> EnumerateDevices(DataFlow flow)
     {
         var enumerator = GetEnumerator();
         var result = new List<AudioDeviceInfo>();
 
         try
         {
-            string? defaultDeviceId = GetDefaultDeviceId(enumerator);
-            using var devices = enumerator.EnumAudioEndpoints(DataFlow.Capture, DeviceState.Active);
+            string? defaultDeviceId = GetDefaultDeviceId(enumerator, flow);
+            using var devices = enumerator.EnumAudioEndpoints(flow, DeviceState.Active);
 
             foreach (var device in devices)
             {
@@ -157,23 +163,23 @@ internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
         }
         catch (CoreAudioAPIException ex)
         {
-            logger.EnumerationFailed(ex);
+            logger.EnumerationFailed(flow, ex);
         }
 
-        logger.DevicesEnumerated(result.Count);
+        logger.DevicesEnumerated(result.Count, flow);
         return result;
     }
 
-    private string? GetDefaultDeviceId(MMDeviceEnumerator enumerator)
+    private string? GetDefaultDeviceId(MMDeviceEnumerator enumerator, DataFlow flow)
     {
         try
         {
-            using var defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console);
+            using var defaultDevice = enumerator.GetDefaultAudioEndpoint(flow, Role.Console);
             return defaultDevice.DeviceID;
         }
         catch (CoreAudioAPIException ex)
         {
-            logger.NoDefaultDevice(ex);
+            logger.NoDefaultDevice(flow, ex);
             return null;
         }
     }
@@ -201,7 +207,7 @@ internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
         await _deviceLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await Task.Run(() => OpenDevice(deviceId), cancellationToken).ConfigureAwait(false);
+            return await Task.Run(() => OpenDevice(deviceId, DataFlow.Capture), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -209,20 +215,37 @@ internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
         }
     }
 
-    private MMDevice OpenDevice(string deviceId)
+    public async Task<MMDevice> OpenPlaybackDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        await _deviceLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() => OpenDevice(deviceId, DataFlow.Render), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _deviceLock.Release();
+        }
+    }
+
+    private MMDevice OpenDevice(string deviceId, DataFlow flow)
     {
         var enumerator = GetEnumerator();
         MMDevice? device = null;
+        string kind = flow == DataFlow.Render ? "output device" : "microphone";
 
         try
         {
             device = enumerator.GetDevice(deviceId);
-            logger.DeviceRequested(device.FriendlyName);
+            logger.DeviceRequested(flow, device.FriendlyName);
 
-            ValidateDeviceState(device);
+            ValidateDeviceState(device, kind);
 
-            bool isDefault = device.DeviceID == GetDefaultDeviceId(enumerator);
-            logger.DeviceSelected(isDefault, device.DeviceState);
+            bool isDefault = device.DeviceID == GetDefaultDeviceId(enumerator, flow);
+            logger.DeviceSelected(flow, isDefault, device.DeviceState);
 
             var selected = device;
             device = null;
@@ -230,18 +253,18 @@ internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
         }
         catch (CoreAudioAPIException ex) when (ex.ErrorCode == ElementNotFound)
         {
-            logger.DeviceSelectionFailed(ex);
+            logger.DeviceSelectionFailed(flow, ex);
             throw new AudioDeviceException(
                 AudioDeviceErrorType.DeviceNotFound,
-                "The selected microphone was not found. It may have been disconnected.",
+                $"The selected {kind} was not found. It may have been disconnected.",
                 ex);
         }
         catch (CoreAudioAPIException ex)
         {
-            logger.DeviceSelectionFailed(ex);
+            logger.DeviceSelectionFailed(flow, ex);
             throw new AudioDeviceException(
                 AudioDeviceErrorType.InitializationFailed,
-                "Failed to access the selected microphone. Please check your audio settings.",
+                $"Failed to access the selected {kind}. Please check your audio settings.",
                 ex);
         }
         finally
@@ -250,27 +273,28 @@ internal sealed class AudioDevice(ILogger<AudioDevice> logger) : IAudioDevice
         }
     }
 
-    private static void ValidateDeviceState(MMDevice device)
+    private static void ValidateDeviceState(MMDevice device, string kind)
     {
         if (device.DeviceState == DeviceState.Active)
         {
             return;
         }
 
+        string label = string.Concat(kind[..1].ToUpperInvariant(), kind[1..]);
         var (errorType, message) = device.DeviceState switch
         {
             DeviceState.Disabled => (
                 AudioDeviceErrorType.DeviceDisabled,
-                $"Microphone '{device.FriendlyName}' is disabled. Enable it in Windows Sound Settings."),
+                $"{label} '{device.FriendlyName}' is disabled. Enable it in Windows Sound Settings."),
             DeviceState.NotPresent => (
                 AudioDeviceErrorType.DeviceNotFound,
-                $"Microphone '{device.FriendlyName}' is not connected."),
+                $"{label} '{device.FriendlyName}' is not connected."),
             DeviceState.UnPlugged => (
                 AudioDeviceErrorType.DeviceNotFound,
-                $"Microphone '{device.FriendlyName}' is unplugged."),
+                $"{label} '{device.FriendlyName}' is unplugged."),
             _ => (
                 AudioDeviceErrorType.Unknown,
-                $"Microphone '{device.FriendlyName}' is unavailable (State: {device.DeviceState}).")
+                $"{label} '{device.FriendlyName}' is unavailable (State: {device.DeviceState}).")
         };
 
         throw new AudioDeviceException(errorType, message);

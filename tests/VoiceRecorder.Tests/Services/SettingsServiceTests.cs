@@ -163,6 +163,21 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal(96000, settings.SampleRate);
     }
 
+    [Fact]
+    public void LoadSettings_FromFileWithoutPlaybackFields_UsesNormalSpeedAndDefaultOutput()
+    {
+        // Arrange: settings.json written by 1.5 (no playback fields)
+        WriteSettingsFile("{ \"SampleRate\": 48000, \"BitsPerSample\": 16, \"Channels\": 2 }");
+
+        // Act
+        var settings = _service.LoadSettings();
+
+        // Assert
+        Assert.Equal(48000, settings.SampleRate);
+        Assert.Equal(1.0, settings.PlaybackSpeed);
+        Assert.Null(settings.PlaybackDeviceId);
+    }
+
     public void Dispose()
     {
         _root.Delete(recursive: true);

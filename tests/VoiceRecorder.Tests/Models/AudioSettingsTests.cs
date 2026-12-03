@@ -151,6 +151,23 @@ public sealed class AudioSettingsTests
     }
 
     [Theory]
+    [InlineData(0.49, false)]
+    [InlineData(0.5, true)]
+    [InlineData(2.0, true)]
+    [InlineData(2.01, false)]
+    public void IsValid_ForPlaybackSpeedBoundaries_ReturnsExpected(double speed, bool expected)
+    {
+        // Arrange
+        var settings = new AudioSettings { PlaybackSpeed = speed };
+
+        // Act
+        var isValid = settings.IsValid();
+
+        // Assert
+        Assert.Equal(expected, isValid);
+    }
+
+    [Theory]
     [InlineData(63, false)]
     [InlineData(64, true)]
     [InlineData(320, true)]

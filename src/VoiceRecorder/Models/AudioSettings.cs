@@ -52,6 +52,15 @@ public sealed class AudioSettings
     /// <summary>Audio captured before "Start" that is prepended to the recording (armed mode only).</summary>
     public int PreRollMilliseconds { get; set; } = 1000;
 
+    public const double MinPlaybackSpeed = 0.5;
+    public const double MaxPlaybackSpeed = 2.0;
+
+    /// <summary>Core Audio ID of the playback device, or <c>null</c> for the Windows default output.</summary>
+    public string? PlaybackDeviceId { get; set; }
+
+    /// <summary>Playback speed of the Files page (pitch is preserved).</summary>
+    public double PlaybackSpeed { get; set; } = 1.0;
+
     /// <summary>Bitrate (kbps) for the selected compressed format, or 0 for WAV.</summary>
     public int BitrateKbpsForOutput => OutputFormat switch
     {
@@ -68,7 +77,8 @@ public sealed class AudioSettings
                            AudioFormatRules.IsBitrateSupported(OutputFormat.Mp3, Mp3Bitrate) &&
                            AudioFormatRules.IsBitrateSupported(OutputFormat.Aac, AacBitrate) &&
                            PreRollMilliseconds >= 0 && PreRollMilliseconds <= MaxPreRollMilliseconds &&
-                           NoiseGateThreshold >= MinNoiseGateThresholdDb && NoiseGateThreshold <= MaxNoiseGateThresholdDb;
+                           NoiseGateThreshold >= MinNoiseGateThresholdDb && NoiseGateThreshold <= MaxNoiseGateThresholdDb &&
+                           PlaybackSpeed >= MinPlaybackSpeed && PlaybackSpeed <= MaxPlaybackSpeed;
 
         // Compressed formats are limited to what the Media Foundation encoders accept
         // (for MP3 the usable bitrate range also depends on mono/stereo).

@@ -13,6 +13,15 @@ internal interface IAudioDevice : IDisposable
     /// <summary>Opens the active device with <paramref name="deviceId"/>. The caller owns (and disposes) the result.</summary>
     Task<MMDevice> SelectDeviceAsync(string deviceId, CancellationToken cancellationToken = default);
 
+    /// <summary>Active playback (render) devices; the default device is flagged.</summary>
+    Task<IReadOnlyList<AudioDeviceInfo>> GetPlaybackDevicesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Opens the active playback device with <paramref name="deviceId"/>. The caller owns (and disposes) the result.
+    /// Throws <see cref="Exceptions.AudioDeviceException"/> when it is missing or unavailable.
+    /// </summary>
+    Task<MMDevice> OpenPlaybackDeviceAsync(string deviceId, CancellationToken cancellationToken = default);
+
     Task<bool> IsDeviceAvailableAsync(string deviceId, CancellationToken cancellationToken = default);
 
     event EventHandler<AudioDeviceChangedEventArgs>? DeviceChanged;

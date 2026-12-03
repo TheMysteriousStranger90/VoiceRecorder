@@ -54,4 +54,13 @@ internal static partial class ViewModelLog
 
     [LoggerMessage(EventId = 7028, Level = LogLevel.Error, Message = "Failed to create the recordings folder")]
     public static partial void RecordingsFolderCreateFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7029, Level = LogLevel.Warning, Message = "Failed to list playback devices")]
+    public static partial void OutputDevicesLoadFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7030, Level = LogLevel.Warning, Message = "Playback speed and output device could not be saved")]
+    public static partial void PlaybackPreferencesNotSaved(this ILogger logger);
+
+    [LoggerMessage(EventId = 7031, Level = LogLevel.Warning, Message = "Failed to switch the playback output")]
+    public static partial void OutputSwitchFailed(this ILogger logger, Exception exception);
 }

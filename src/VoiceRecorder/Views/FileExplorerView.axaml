@@ -50,12 +50,28 @@
                     <PathIcon Data="{StaticResource RefreshIconGeometry}" Width="16" Height="16"/>
                 </Button>
             </Grid>
-            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsCustomDateRange}">
-                <TextBlock Text="From" VerticalAlignment="Center" Foreground="LightGray"/>
-                <CalendarDatePicker SelectedDate="{Binding CustomFrom}" PlaceholderText="Any"/>
-                <TextBlock Text="to" VerticalAlignment="Center" Foreground="LightGray"/>
-                <CalendarDatePicker SelectedDate="{Binding CustomTo}" PlaceholderText="Any"/>
-            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsCustomDateRange}">
+                    <TextBlock Text="From" VerticalAlignment="Center" Foreground="LightGray"/>
+                    <CalendarDatePicker SelectedDate="{Binding CustomFrom}" PlaceholderText="Any"/>
+                    <TextBlock Text="to" VerticalAlignment="Center" Foreground="LightGray"/>
+                    <CalendarDatePicker SelectedDate="{Binding CustomTo}" PlaceholderText="Any"/>
+                </StackPanel>
+
+                <!-- Playback: speed (pitch preserved) and output device -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="Speed" VerticalAlignment="Center" Foreground="LightGray"/>
+                    <ComboBox ItemsSource="{Binding PlaybackSpeeds}"
+                              SelectedItem="{Binding SelectedSpeed}"
+                              MinWidth="80"
+                              ToolTip.Tip="Playback speed; the voice keeps its pitch"/>
+                    <TextBlock Text="Output" VerticalAlignment="Center" Foreground="LightGray" Margin="8,0,0,0"/>
+                    <ComboBox ItemsSource="{Binding OutputDevices}"
+                              SelectedItem="{Binding SelectedOutputDevice}"
+                              MinWidth="200" MaxWidth="320"
+                              ToolTip.Tip="Where recordings are played; switching moves the current playback"/>
+                </StackPanel>
+            </Grid>
             <TextBlock Text="{Binding FilterSummary}"
                        IsVisible="{Binding FilterSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                        FontSize="11" Foreground="LightGray"/>
