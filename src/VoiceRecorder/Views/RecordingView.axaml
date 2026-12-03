@@ -1,4 +1,4 @@
-﻿<UserControl xmlns="https://github.com/avaloniaui"
+<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -47,13 +47,19 @@
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="16" Margin="0,10,0,0">
             <Button Command="{Binding StartRecordingCommand}"
+                    IsVisible="{Binding !IsRecording}"
                     ToolTip.Tip="Start recording">
-                <Image Source="{SvgImage /Assets/play.svg}" Width="25" Height="25" />
+                <Image Source="{SvgImage /Assets/record.svg}" Width="25" Height="25" />
             </Button>
 
             <Button Command="{Binding PauseRecordingCommand}"
-                    IsVisible="{Binding !IsPaused}"
                     ToolTip.Tip="Pause recording (audio while paused is not recorded)">
+                <Button.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="IsRecording" />
+                        <Binding Path="!IsPaused" />
+                    </MultiBinding>
+                </Button.IsVisible>
                 <Image Source="{SvgImage /Assets/pause.svg}" Width="25" Height="25" />
             </Button>
 
@@ -64,8 +70,9 @@
             </Button>
 
             <Button Command="{Binding StopRecordingCommand}"
+                    IsVisible="{Binding IsRecording}"
                     ToolTip.Tip="Stop and save the recording">
-                <PathIcon Data="{StaticResource StopIcon}" Width="22" Height="22" />
+                <Image Source="{SvgImage /Assets/stop.svg}" Width="25" Height="25" />
             </Button>
         </StackPanel>
 
