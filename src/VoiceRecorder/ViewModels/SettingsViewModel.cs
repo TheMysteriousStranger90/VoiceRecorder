@@ -25,6 +25,7 @@ internal sealed class SettingsViewModel : ViewModelBase, IDisposable
     private string _pauseResumeHotkey = string.Empty;
     private string _hotkeyError = string.Empty;
     private bool _isCapturingHotkey;
+    private SystemAudioOption _systemAudio = SystemAudioOption.All[0];
     private readonly AppPaths _appPaths;
     private readonly ILogger<SettingsViewModel> _logger;
     private int _sampleRate;
@@ -187,6 +188,26 @@ internal sealed class SettingsViewModel : ViewModelBase, IDisposable
     public string NoiseGateThresholdText =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{NoiseGateThreshold:0} dBFS");
 
+    public IReadOnlyList<SystemAudioOption> SystemAudioOptions { get; } = SystemAudioOption.All;
+
+    /// <summary>Whether recordings include what the computer plays (off by default).</summary>
+    public SystemAudioOption? SystemAudio
+    {
+        get => _systemAudio;
+        set
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            this.RaiseAndSetIfChanged(ref _systemAudio, value);
+            this.RaisePropertyChanged(nameof(IsSystemAudioOn));
+        }
+    }
+
+    public bool IsSystemAudioOn => _systemAudio.Mode != SystemAudioMode.Off;
+
     /// <summary>The close button hides the window to the notification area instead of exiting.</summary>
     public bool MinimizeToTrayOnClose
     {
@@ -324,6 +345,7 @@ internal sealed class SettingsViewModel : ViewModelBase, IDisposable
         AutoGainControl = settings.AutoGainControl;
         EnableNoiseGate = settings.EnableNoiseGate;
         NoiseGateThreshold = settings.NoiseGateThreshold;
+        SystemAudio = SystemAudioOption.For(settings.SystemAudioMode);
         MinimizeToTrayOnClose = settings.MinimizeToTrayOnClose;
         EnableGlobalHotkeys = settings.EnableGlobalHotkeys;
         StartStopHotkey = settings.StartStopHotkey;
@@ -418,6 +440,7 @@ internal sealed class SettingsViewModel : ViewModelBase, IDisposable
         settings.AutoGainControl = AutoGainControl;
         settings.EnableNoiseGate = EnableNoiseGate;
         settings.NoiseGateThreshold = NoiseGateThreshold;
+        settings.SystemAudioMode = _systemAudio.Mode;
         settings.MinimizeToTrayOnClose = MinimizeToTrayOnClose;
         settings.EnableGlobalHotkeys = EnableGlobalHotkeys;
         settings.StartStopHotkey = StartStopHotkey;

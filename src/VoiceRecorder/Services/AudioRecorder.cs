@@ -272,6 +272,7 @@ internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecor
                 }
 
                 _router.Resume();
+                _session?.OnResumed();
             }
 
             logger.RecordingResumed();
@@ -635,7 +636,8 @@ internal sealed class AudioRecorder(ILogger<AudioRecorder> logger) : IAudioRecor
             _ => OutputFormat.Wav
         };
 
-    private static bool IsIeeeFloat(WaveFormat format) => format.WaveFormatTag switch
+    /// <summary>True for IEEE-float audio, also when it is described by WAVE_FORMAT_EXTENSIBLE.</summary>
+    internal static bool IsIeeeFloat(WaveFormat format) => format.WaveFormatTag switch
     {
         AudioEncoding.IeeeFloat => true,
         AudioEncoding.Extensible => format is not WaveFormatExtensible extensible

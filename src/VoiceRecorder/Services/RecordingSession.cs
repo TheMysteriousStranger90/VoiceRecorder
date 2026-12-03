@@ -1,4 +1,6 @@
-﻿using CSCore;
+﻿using System.Runtime.InteropServices;
+using CSCore;
+using CSCore.CoreAudioAPI;
 using CSCore.Streams;
 using Microsoft.Extensions.Logging;
 using VoiceRecorder.Exceptions;
@@ -18,6 +20,8 @@ namespace VoiceRecorder.Services;
 /// <remarks>Called only from the capture thread (or under the recorder's capture lock).</remarks>
 internal sealed class RecordingSession : IAudioSink, IDisposable
 {
+    private const float MixedSystemGain = 0.8f;
+
     private readonly WriteableBufferingSource _input;
     private readonly IWaveSource _output;
     private readonly IWriteable _writer;
@@ -25,6 +29,10 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
     private readonly byte[] _inputSlice;
     private readonly byte[] _outputBuffer;
     private readonly int _outputBytesPerSecond;
+    private readonly WaveFormat _captureFormat;
+    private readonly bool _captureIsFloat;
+    private readonly SystemAudioMixer? _mixer;
+    private readonly SystemAudioCapture? _systemAudio;
     private long _bytesWritten;
     private bool _disposed;
 
@@ -32,11 +40,18 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
         WriteableBufferingSource input,
         IWaveSource output,
         IWriteable writer,
+        WaveFormat captureFormat,
+        SystemAudioMixer? mixer,
+        SystemAudioCapture? systemAudio,
         ILogger logger)
     {
         _input = input;
         _output = output;
         _writer = writer;
+        _captureFormat = captureFormat;
+        _captureIsFloat = AudioRecorder.IsIeeeFloat(captureFormat);
+        _mixer = mixer;
+        _systemAudio = systemAudio;
         _logger = logger;
 
         var inputFormat = input.WaveFormat;
@@ -53,7 +68,11 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
 
     public TimeSpan Duration => TimeSpan.FromSeconds((double)BytesWritten / _outputBytesPerSecond);
 
-    /// <summary>Builds the processing chain and opens the output file.</summary>
+    /// <summary>
+    /// Builds the processing chain and opens the output file. With system audio on (see
+    /// <see cref="AudioSettings.SystemAudioMode"/>) the loopback capture starts here and is mixed into
+    /// every microphone block, as 32-bit float at the microphone's rate and channel count.
+    /// </summary>
     public static RecordingSession Create(
         string outputFilePath,
         WaveFormat captureFormat,
@@ -62,27 +81,70 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
         OutputFormat outputFormat,
         ILogger logger)
     {
+        var mode = settings?.SystemAudioMode ?? SystemAudioMode.Off;
+        SystemAudioMixer? mixer = mode == SystemAudioMode.Off
+            ? null
+            : new SystemAudioMixer(
+                captureFormat.SampleRate,
+                captureFormat.Channels,
+                microphoneGain: mode == SystemAudioMode.SystemOnly ? 0f : 1f,
+                systemGain: mode == SystemAudioMode.SystemOnly ? 1f : MixedSystemGain);
+
+        var inputFormat = mixer is null
+            ? captureFormat
+            : new WaveFormat(captureFormat.SampleRate, 32, captureFormat.Channels, AudioEncoding.IeeeFloat);
+
         // One second of headroom; Write() feeds it in quarter-second slices and drains after each.
-        var input = new WriteableBufferingSource(captureFormat, captureFormat.BytesPerSecond)
+        var input = new WriteableBufferingSource(inputFormat, inputFormat.BytesPerSecond)
         {
             FillWithZeros = false
         };
 
+        SystemAudioCapture? systemAudio = null;
         IWaveSource? output = null;
         try
         {
-            output = BuildProcessingChain(input, filter, settings, outputFormat, logger);
+            if (mixer is not null)
+            {
+                logger.SystemAudioMode(mode);
+                systemAudio = StartSystemAudio(mixer, mode, captureFormat.SampleRate, logger);
+            }
+
+            // Noise suppression / AGC / gate are meant for a voice, not for music or a call partner.
+            output = BuildProcessingChain(input, filter, settings, outputFormat, applyVoiceProcessing: mixer is null, logger);
             var writer = AudioEncoders.CreateWriter(
                 outputFilePath, output.WaveFormat, outputFormat, BitrateFor(outputFormat, settings), logger);
-            return new RecordingSession(input, output, writer, logger);
+            return new RecordingSession(input, output, writer, captureFormat, mixer, systemAudio, logger);
         }
         catch
         {
+            systemAudio?.Dispose();
             output?.Dispose();
             input.Dispose();
             throw;
         }
     }
+
+    /// <summary>Without an output device, "system only" cannot record anything; a mix falls back to the microphone.</summary>
+    private static SystemAudioCapture? StartSystemAudio(SystemAudioMixer mixer, SystemAudioMode mode, int sampleRate, ILogger logger)
+    {
+        try
+        {
+            return SystemAudioCapture.Start(mixer, sampleRate, logger);
+        }
+        catch (CoreAudioAPIException ex) when (mode == SystemAudioMode.MixWithMicrophone)
+        {
+            logger.SystemAudioUnavailable(ex);
+            return null;
+        }
+        catch (CoreAudioAPIException ex)
+        {
+            throw new AudioRecorderException("System audio is unavailable: there is no output device to record from.", ex);
+        }
+    }
+
+    /// <summary>After a pause, system audio queued meanwhile is stale; start the mix fresh.</summary>
+    public void OnResumed() => _mixer?.Reset();
 
     private static int BitrateFor(OutputFormat format, AudioSettings? settings) => format switch
     {
@@ -95,6 +157,19 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        if (_mixer is null)
+        {
+            WriteInput(data);
+            return;
+        }
+
+        float[] samples = AudioSampleConverter.ToFloatSamples(data, _captureFormat.BitsPerSample, _captureIsFloat);
+        _mixer.MixInto(samples);
+        WriteInput(MemoryMarshal.AsBytes(samples.AsSpan()));
+    }
+
+    private void WriteInput(ReadOnlySpan<byte> data)
+    {
         while (!data.IsEmpty)
         {
             int count = Math.Min(data.Length, _inputSlice.Length);
@@ -124,6 +199,7 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
         }
 
         _disposed = true;
+        _systemAudio?.Dispose();
 
         try
         {
@@ -149,9 +225,10 @@ internal sealed class RecordingSession : IAudioSink, IDisposable
         IAudioFilter? filter,
         AudioSettings? settings,
         OutputFormat outputFormat,
+        bool applyVoiceProcessing,
         ILogger logger)
     {
-        IWaveSource processed = ApplyVoiceProcessing(source, settings, logger);
+        IWaveSource processed = applyVoiceProcessing ? ApplyVoiceProcessing(source, settings, logger) : source;
 
         if (filter != null)
         {

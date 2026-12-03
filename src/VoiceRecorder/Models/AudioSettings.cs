@@ -61,6 +61,9 @@ public sealed class AudioSettings
     /// <summary>Playback speed of the Files page (pitch is preserved).</summary>
     public double PlaybackSpeed { get; set; } = 1.0;
 
+    /// <summary>Record what the computer plays (loopback of the default output) with or instead of the microphone. Off by default.</summary>
+    public SystemAudioMode SystemAudioMode { get; set; } = SystemAudioMode.Off;
+
     /// <summary>The window's close button hides the app to the notification area instead of exiting.</summary>
     public bool MinimizeToTrayOnClose { get; set; } = true;
 
@@ -92,7 +95,8 @@ public sealed class AudioSettings
                            NoiseGateThreshold >= MinNoiseGateThresholdDb && NoiseGateThreshold <= MaxNoiseGateThresholdDb &&
                            PlaybackSpeed >= MinPlaybackSpeed && PlaybackSpeed <= MaxPlaybackSpeed &&
                            HotkeyGesture.Validate(StartStopHotkey) is null &&
-                           HotkeyGesture.Validate(PauseResumeHotkey) is null;
+                           HotkeyGesture.Validate(PauseResumeHotkey) is null &&
+                           Enum.IsDefined(SystemAudioMode);
 
         // Compressed formats are limited to what the Media Foundation encoders accept
         // (for MP3 the usable bitrate range also depends on mono/stereo).

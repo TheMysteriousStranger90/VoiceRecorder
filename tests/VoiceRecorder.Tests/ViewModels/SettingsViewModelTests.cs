@@ -135,6 +135,23 @@ public sealed class SettingsViewModelTests : IDisposable
     }
 
     [Fact]
+    public void SaveSettingsCommand_WithSystemAudioMix_PersistsTheMode()
+    {
+        // Arrange
+        using var viewModel = CreateViewModel();
+        bool offByDefault = !viewModel.IsSystemAudioOn;
+
+        // Act
+        viewModel.SystemAudio = SystemAudioOption.For(SystemAudioMode.MixWithMicrophone);
+        viewModel.SaveSettingsCommand.Execute(null);
+
+        // Assert
+        Assert.True(offByDefault);
+        Assert.True(viewModel.IsSystemAudioOn);
+        Assert.Equal(SystemAudioMode.MixWithMicrophone, _settingsService.LoadSettings().SystemAudioMode);
+    }
+
+    [Fact]
     public void SetHotkey_SameCombinationForBothActions_ReportsErrorAndSaveKeepsOldValues()
     {
         // Arrange

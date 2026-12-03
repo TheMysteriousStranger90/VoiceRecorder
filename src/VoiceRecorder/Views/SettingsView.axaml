@@ -182,6 +182,29 @@
                 </StackPanel>
             </Border>
 
+            <!-- System Audio -->
+            <Border Background="#303040"
+                    CornerRadius="8"
+                    Padding="20">
+                <StackPanel Spacing="15">
+                    <TextBlock Text="System audio"
+                               FontSize="18"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+
+                    <ComboBox ItemsSource="{Binding SystemAudioOptions}"
+                              SelectedItem="{Binding SystemAudio}"
+                              HorizontalAlignment="Stretch"
+                              ToolTip.Tip="Record what the computer plays (calls, videos) from the default output device" />
+
+                    <TextBlock IsVisible="{Binding IsSystemAudioOn}"
+                               Text="With speakers, wear headphones: otherwise the microphone picks the sound up again and it is recorded twice (echo). Noise suppression, AGC and the noise gate are not applied while system audio is recorded. 'System audio only' still needs a working microphone, which keeps the recording in time but is muted."
+                               Foreground="#F2C23C"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
             <!-- Tray & Hotkeys -->
             <Border Background="#303040"
                     CornerRadius="8"

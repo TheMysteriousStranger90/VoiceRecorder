@@ -105,6 +105,31 @@ public sealed class AudioRecorderIntegrationTests : IDisposable
         Assert.InRange(duration.TotalSeconds, 1.1, 2.0);
     }
 
+    [Theory]
+    [InlineData(SystemAudioMode.MixWithMicrophone)]
+    [InlineData(SystemAudioMode.SystemOnly)]
+    public async Task StartRecording_WithSystemAudio_WritesFileForTheWholeRecording(SystemAudioMode mode)
+    {
+        // Arrange
+        await ArmDefaultMicrophoneAsync(preRollMilliseconds: 500);
+        var outputs = await _devices.GetPlaybackDevicesAsync(TestContext.Current.CancellationToken);
+        Assert.SkipWhen(outputs.Count == 0, "No output device to capture system audio from.");
+        string path = Path.Combine(_root.FullName, $"system-{mode}.wav");
+        var settings = new AudioSettings { SampleRate = 48000, Channels = 2, SystemAudioMode = mode };
+
+        // Act
+        await _recorder.StartRecordingAsync(path, filter: null, settings, TestContext.Current.CancellationToken);
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        await _recorder.PauseRecordingAsync(TestContext.Current.CancellationToken);
+        await _recorder.ResumeRecordingAsync(TestContext.Current.CancellationToken);
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await _recorder.StopRecordingAsync(TestContext.Current.CancellationToken);
+
+        // Assert: pre-roll + about two seconds, clocked by the microphone.
+        var duration = ReadDuration(path);
+        Assert.InRange(duration.TotalSeconds, 2.0, 3.0);
+    }
+
     private async Task ArmDefaultMicrophoneAsync(int preRollMilliseconds)
     {
         var devices = await _devices.GetAvailableDevicesWithInfoAsync(TestContext.Current.CancellationToken);

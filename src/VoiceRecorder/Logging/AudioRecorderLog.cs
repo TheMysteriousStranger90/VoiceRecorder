@@ -109,4 +109,21 @@ internal static partial class AudioRecorderLog
 
     [LoggerMessage(EventId = 3029, Level = LogLevel.Error, Message = "Failed to re-arm after the capture device stopped")]
     public static partial void DisarmAfterFailureFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 3033, Level = LogLevel.Information,
+        Message = "System audio capture started: {SampleRate} Hz, {Channels} ch, mixed at {TargetSampleRate} Hz")]
+    public static partial void SystemAudioStarted(this ILogger logger, int sampleRate, int channels, int targetSampleRate);
+
+    [LoggerMessage(EventId = 3034, Level = LogLevel.Debug, Message = "System audio capture stopped")]
+    public static partial void SystemAudioStopped(this ILogger logger);
+
+    [LoggerMessage(EventId = 3035, Level = LogLevel.Warning, Message = "System audio capture failed; the rest of the recording continues")]
+    public static partial void SystemAudioFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 3036, Level = LogLevel.Warning, Message = "System audio is unavailable (no output device?); recording the microphone only")]
+    public static partial void SystemAudioUnavailable(this ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 3037, Level = LogLevel.Information,
+        Message = "Recording system audio ({Mode}); voice processing is not applied to the mix")]
+    public static partial void SystemAudioMode(this ILogger logger, VoiceRecorder.Models.Enums.SystemAudioMode mode);
 }

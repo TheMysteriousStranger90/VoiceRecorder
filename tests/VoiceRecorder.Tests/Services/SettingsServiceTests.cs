@@ -180,6 +180,7 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.True(settings.EnableGlobalHotkeys);
         Assert.Equal("Ctrl+Alt+R", settings.StartStopHotkey);
         Assert.Equal("Ctrl+Alt+P", settings.PauseResumeHotkey);
+        Assert.Equal(SystemAudioMode.Off, settings.SystemAudioMode);
     }
 
     public void Dispose()
