@@ -34,6 +34,7 @@ internal static class ServiceCollectionExtensions
         services.AddScoped<IAudioPlayer, AudioPlayer>();
 
         services.AddSingleton<IAudioExportService, AudioExportService>();
+        services.AddSingleton<IRecordingLibrary, RecordingLibrary>();
         services.AddSingleton<IFileDialogService, AvaloniaFileDialogService>();
 
         services.AddSingleton<IThemeService, ThemeService>();

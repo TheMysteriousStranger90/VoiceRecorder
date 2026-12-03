@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using ReactiveUI;
+using VoiceRecorder.Utils;
 
 namespace VoiceRecorder.Models;
 
@@ -10,6 +11,10 @@ internal sealed class AudioFileItem : ReactiveObject
     private DateTime _dateCreated;
     private long _size;
     private TimeSpan _duration;
+    private string? _note;
+    private bool _isEditing;
+    private string _editName = string.Empty;
+    private string? _renameError;
 
     public string Name
     {
@@ -20,10 +25,70 @@ internal sealed class AudioFileItem : ReactiveObject
     public string RelativePath
     {
         get => _relativePath;
-        set => this.RaiseAndSetIfChanged(ref _relativePath, value);
+        set
+        {
+            this.RaiseAndSetIfChanged(ref _relativePath, value);
+            this.RaisePropertyChanged(nameof(Device));
+        }
     }
 
-    public string FullPath { get; }
+    public string FullPath { get; private set; }
+
+    /// <summary>Device folder the recording lives in (empty for files directly in the recordings root).</summary>
+    public string Device => RecordingFilter.DeviceOf(_relativePath);
+
+    /// <summary>User note from the recording library, or <c>null</c>.</summary>
+    public string? Note
+    {
+        get => _note;
+        set
+        {
+            this.RaiseAndSetIfChanged(ref _note, string.IsNullOrWhiteSpace(value) ? null : value);
+            this.RaisePropertyChanged(nameof(NotePreview));
+            this.RaisePropertyChanged(nameof(HasNote));
+        }
+    }
+
+    public bool HasNote => _note is not null;
+
+    /// <summary>First line of the note, for the list.</summary>
+    public string NotePreview
+    {
+        get
+        {
+            if (_note is null)
+            {
+                return string.Empty;
+            }
+
+            int lineEnd = _note.AsSpan().IndexOfAny('\r', '\n');
+            return lineEnd < 0 ? _note : string.Concat(_note.AsSpan(0, lineEnd), " …");
+        }
+    }
+
+    /// <summary>The row shows the inline rename box.</summary>
+    public bool IsEditing
+    {
+        get => _isEditing;
+        set => this.RaiseAndSetIfChanged(ref _isEditing, value);
+    }
+
+    /// <summary>Text of the inline rename box (name without extension).</summary>
+    public string EditName
+    {
+        get => _editName;
+        set => this.RaiseAndSetIfChanged(ref _editName, value);
+    }
+
+    /// <summary>Why the last rename attempt was rejected, or <c>null</c>.</summary>
+    public string? RenameError
+    {
+        get => _renameError;
+        set => this.RaiseAndSetIfChanged(ref _renameError, value);
+    }
+
+    /// <summary>Name without extension, the part the user can rename.</summary>
+    public string BaseName => Path.GetFileNameWithoutExtension(_name);
 
     public DateTime DateCreated
     {
@@ -93,5 +158,18 @@ internal sealed class AudioFileItem : ReactiveObject
         _dateCreated = fileInfo.CreationTime;
         _size = fileInfo.Length;
         _duration = duration;
+    }
+
+    /// <summary>Points the item at its new location after a rename (size, dates and note stay).</summary>
+    public void MoveTo(string newFullPath, string basePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(newFullPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
+
+        FullPath = newFullPath;
+        this.RaisePropertyChanged(nameof(FullPath));
+        Name = Path.GetFileName(newFullPath);
+        this.RaisePropertyChanged(nameof(BaseName));
+        RelativePath = Path.GetRelativePath(basePath, newFullPath);
     }
 }

@@ -14,6 +14,9 @@ internal sealed record AppPaths(string RecordingsDirectory, string SettingsDirec
 
     public string LogsDirectory => Path.Combine(SettingsDirectory, "logs");
 
+    /// <summary>Notes and other per-recording data (keyed by path below <see cref="RecordingsDirectory"/>).</summary>
+    public string LibraryFilePath => Path.Combine(SettingsDirectory, "library.json");
+
     /// <summary>
     /// Default locations: <c>Documents\AzioVoiceRecorder</c> for recordings and
     /// <c>%APPDATA%\AzioVoiceRecorder</c> for settings.
