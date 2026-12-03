@@ -123,6 +123,10 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
     public ReactiveCommand<AudioFileItem, Unit> OpenFileCommand { get; }
     public ReactiveCommand<AudioFileItem, Unit> PlayFileCommand { get; }
     public ReactiveCommand<AudioFileItem, Unit> DeleteFileCommand { get; }
+    public ReactiveCommand<AudioFileItem, Unit> ExportFileCommand { get; }
+
+    /// <summary>Export panel (format, bitrate, progress) for the selected recording.</summary>
+    public ExportViewModel Export { get; }
     public ReactiveCommand<Unit, Unit> RefreshFilesCommand { get; }
     public ICommand PlayPauseCommand { get; }
     public ICommand StopCommand { get; }
@@ -131,11 +135,19 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
 
     public event EventHandler<StatusChangedEventArgs>? StatusChanged;
 
-    public FileExplorerViewModel(IAudioPlayer player, AppPaths appPaths, ILogger<FileExplorerViewModel> logger)
+    public FileExplorerViewModel(
+        IAudioPlayer player,
+        IAudioExportService exportService,
+        IFileDialogService fileDialogs,
+        AppPaths appPaths,
+        ILogger<FileExplorerViewModel> logger)
     {
         _player = player;
         _appPaths = appPaths;
         _logger = logger;
+
+        Export = new ExportViewModel(exportService, fileDialogs, UpdateStatus, LoadFilesAsync);
+        ExportFileCommand = ReactiveCommand.CreateFromTask<AudioFileItem>(Export.OpenAsync);
 
         _player.PlaybackStatusChanged += OnPlaybackStatusChanged;
         _player.PlaybackProgressChanged += OnPlaybackProgressChanged;
@@ -476,6 +488,7 @@ internal sealed class FileExplorerViewModel : ViewModelBase, IActivatablePage, I
         _loadCts?.Dispose();
         _loadCts = null;
 
+        Export.Dispose();
         _disposables.Dispose();
         _seekRequests.Dispose();
     }

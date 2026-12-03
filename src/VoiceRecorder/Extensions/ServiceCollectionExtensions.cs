@@ -33,6 +33,9 @@ internal static class ServiceCollectionExtensions
         // Scoped to a page (see IPageFactory): leaving the Files page stops and releases playback.
         services.AddScoped<IAudioPlayer, AudioPlayer>();
 
+        services.AddSingleton<IAudioExportService, AudioExportService>();
+        services.AddSingleton<IFileDialogService, AvaloniaFileDialogService>();
+
         services.AddSingleton<IThemeService, ThemeService>();
         services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<WindowsInstanceService>();

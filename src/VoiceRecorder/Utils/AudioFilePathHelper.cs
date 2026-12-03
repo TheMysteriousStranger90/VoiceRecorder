@@ -53,7 +53,8 @@ internal static class AudioFilePathHelper
         }
     }
 
-    private static string GetExtensionForFormat(OutputFormat format) => format switch
+    /// <summary>File extension (with the dot) used for <paramref name="format"/>; AAC is written as MP4 audio (.m4a).</summary>
+    public static string GetExtensionForFormat(OutputFormat format) => format switch
     {
         OutputFormat.Wav => ".wav",
         OutputFormat.Mp3 => ".mp3",

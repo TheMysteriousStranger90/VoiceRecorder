@@ -14,7 +14,7 @@
         <conv:PlayingFileConverter x:Key="PlayingFileConverter"/>
     </UserControl.Resources>
 
-    <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
         <!-- Header -->
         <TextBlock Grid.Row="0"
                    Text="Recorded Files"
@@ -73,6 +73,16 @@
                                        Text="{Binding DateCreated, StringFormat='{}{0:dd.MM.yy HH:mm}'}"
                                        VerticalAlignment="Center" Margin="10,0" FontSize="11" Foreground="LightGray"/>
 
+                            <!-- Export Button -->
+                            <Button Grid.Column="3"
+                                    Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).ExportFileCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="Export / convert to WAV, MP3 or AAC"
+                                    Background="Transparent" BorderThickness="0"
+                                    Margin="5,0">
+                                <PathIcon Data="M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z" Width="16" Height="16"/>
+                            </Button>
+
                             <!-- Delete Button -->
                             <Button Grid.Column="4"
                                     Command="{Binding $parent[UserControl].((vm:FileExplorerViewModel)DataContext).DeleteFileCommand}"
@@ -88,8 +98,51 @@
             </ListBox>
         </ScrollViewer>
 
-        <!-- Player Controls -->
+        <!-- Export Panel -->
         <Border Grid.Row="3"
+                Background="#303040"
+                CornerRadius="8"
+                Margin="10,0,10,0"
+                Padding="15"
+                IsVisible="{Binding Export.IsOpen}">
+            <StackPanel Spacing="10">
+                <TextBlock Text="Export recording" FontSize="16" FontWeight="SemiBold" Foreground="White"/>
+                <TextBlock Text="{Binding Export.SourceDescription}" Foreground="LightGray" FontSize="12"
+                           TextTrimming="CharacterEllipsis"/>
+
+                <Grid ColumnDefinitions="Auto,*,Auto,*" RowDefinitions="Auto">
+                    <TextBlock Grid.Column="0" Text="Format" VerticalAlignment="Center" Foreground="LightGray" Margin="0,0,10,0"/>
+                    <ComboBox Grid.Column="1"
+                              ItemsSource="{Binding Export.AvailableFormats}"
+                              SelectedItem="{Binding Export.Format}"
+                              IsEnabled="{Binding !Export.IsExporting}"
+                              HorizontalAlignment="Stretch"
+                              ToolTip.Tip="MP3: 48–128 kbps mono, 96–320 kbps stereo. AAC (.m4a): 96/128/160/192 kbps, 44.1/48 kHz."/>
+                    <TextBlock Grid.Column="2" Text="Bitrate (kbps)" VerticalAlignment="Center" Foreground="LightGray"
+                               Margin="20,0,10,0" IsVisible="{Binding Export.IsCompressed}"/>
+                    <ComboBox Grid.Column="3"
+                              ItemsSource="{Binding Export.AvailableBitrates}"
+                              SelectedItem="{Binding Export.Bitrate}"
+                              IsVisible="{Binding Export.IsCompressed}"
+                              IsEnabled="{Binding !Export.IsExporting}"
+                              HorizontalAlignment="Stretch"/>
+                </Grid>
+
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding Export.Progress}" Height="6"
+                             IsVisible="{Binding Export.IsExporting}"/>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                    <Button Content="Export…" Command="{Binding Export.ExportCommand}" Padding="16,6"
+                            ToolTip.Tip="Choose where to save the converted file"/>
+                    <Button Content="Cancel" Command="{Binding Export.CancelCommand}" Padding="16,6"
+                            IsVisible="{Binding Export.IsExporting}"/>
+                    <Button Content="Close" Command="{Binding Export.CloseCommand}" Padding="16,6"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Player Controls -->
+        <Border Grid.Row="4"
                 Background="#303040"
                 CornerRadius="8"
                 Margin="10"
